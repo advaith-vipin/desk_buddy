@@ -33,6 +33,31 @@ if TYPE_CHECKING:  # pragma: no cover - typing only, avoids a runtime cycle.
     from desk_buddy.db.handler import ReminderHandler
 
 
+# Leading small-talk stripped before command detection, so "hey, remind me
+# to..." still works but "when you add a reminder..." (a *question about*
+# reminders, not an order) is never mistaken for a command.
+_FILLER_LEAD = r'(?:hey|okay|ok|so|um|uh|uhm|er|ah|hi|hello|please|thanks|thank you|excuse me|desk buddy|buddy)[\s,]+'
+_POLITE_LEAD = r'(?:can you|could you|will you|would you|please)[\s,]+'
+_WANT_LEAD = r"(?:i want to|i need to|i'd like to|i would like to|let me|gonna)[\s,]+"
+
+
+def _strip_lead(text: str) -> str:
+    """Remove conversational lead-ins so the real first verb is exposed."""
+    for _ in range(5):
+        cleaned = re.sub(f'^(?:{_FILLER_LEAD}|{_POLITE_LEAD}|{_WANT_LEAD})+', '', text)
+        if cleaned == text:
+            break
+        text = cleaned
+    return text.strip()
+
+
+# Verbs that can start an update/delete command on their own.
+_BARE_COMMAND_VERBS = (
+    'delete', 'cancel', 'remove', 'snooze', 'complete', 'finish',
+    'mark', 'move', 'change', 'rename', 'update', 'clear',
+)
+
+
 # Exact sentinel the voice loop recognises: when the text turns out not to be
 # a real reminder command after all, the loop sends it to chat instead.
 NOT_A_COMMAND = "I'm not sure what you want me to do with that reminder."
@@ -76,8 +101,9 @@ class IntentAgent:
         """Turn raw (already lowercased) text into an :class:`Intent`."""
         h = self._handler
         if h._is_create_command(text):
-            kind = "reminder" if re.search(r"\b(remind|reminder)\b", text) else "task"
-            title, due_at, repeat = h._parse_create_command(text, kind)
+            core = _strip_lead(text)
+            kind = "reminder" if re.search(r"\b(remind|reminder)\b", core) else "task"
+            title, due_at, repeat = h._parse_create_command(core, kind)
             return Intent(action="create", raw=text, kind=kind,
                           title=title, due_at=due_at, repeat=repeat)
         if h._is_list_command(text):

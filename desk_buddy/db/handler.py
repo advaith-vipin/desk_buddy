@@ -9,7 +9,12 @@ from dateutil.relativedelta import relativedelta
 from desk_buddy.db.reminders import get_db, Reminder
 from desk_buddy.llm.engine import get_llm
 from desk_buddy.utils.logging import logger
-from desk_buddy.db.agents import ReminderOrchestrator, NOT_A_COMMAND
+from desk_buddy.db.agents import (
+    ReminderOrchestrator,
+    NOT_A_COMMAND,
+    _strip_lead,
+    _BARE_COMMAND_VERBS,
+)
 
 
 def _speakable_time(due_at: Optional[str]) -> Optional[str]:
@@ -85,19 +90,23 @@ JSON:"""
         return self._agents.run(text.strip().lower())
     
     def _is_create_command(self, text: str) -> bool:
-        create_patterns = [
-            r'\b(remind me to|add a reminder to|create a reminder)\b',
-            r'\b(add a task to|create a task|task to)\b',
-            r'\b(set a reminder)\b',
-            # Natural / STT variations: word order, missing articles.
-            r'\bremind me\b',
-            r'\bset\b.*\breminder\b',
-            r'\badd\b.*\breminder\b',
-            r'\b(create|make|new)\b.*\breminder\b',
-            r'\badd\b.*\btask\b',
-            r'\b(create|make|new)\b.*\btask\b',
+        # A question about reminders ("when you add a reminder...?") is not
+        # an order to create one.
+        if text.rstrip().endswith('?'):
+            return False
+        core = _strip_lead(text)
+        create_heads = [
+            r'(remind me to|add a reminder to|create a reminder)\b',
+            r'(add a task to|create a task|task to)\b',
+            r'(set a reminder)\b',
+            r'remind me\b',
+            r'set\b.*\breminder\b',
+            r'add\b.*\breminder\b',
+            r'(create|make|new)\b.*\breminder\b',
+            r'add\b.*\btask\b',
+            r'(create|make|new)\b.*\btask\b',
         ]
-        return any(re.search(p, text) for p in create_patterns)
+        return any(re.match(p, core) for p in create_heads)
 
     def _is_list_command(self, text: str) -> bool:
         # Normalize STT apostrophe loss: "whats" -> "what's".
@@ -119,24 +128,30 @@ JSON:"""
         return any(re.search(p, norm) for p in list_patterns)
     
     def _is_update_delete_command(self, text: str) -> bool:
+        stripped = text.strip()
+        # "Did you delete my reminder?" is a question, not an order — unless
+        # it starts with the command verb itself ("snooze it?").
+        if stripped.endswith('?'):
+            first = re.split(r'\s+', stripped, maxsplit=1)[0].lower().rstrip('?,.')
+            if first not in _BARE_COMMAND_VERBS:
+                return False
+        core = _strip_lead(stripped)
         ud_patterns = [
-            r'\b(delete|cancel|remove)\b.*\breminder\b',
-            r'\b(move|change|rename|update)\b.*\breminder\b',
-            r'\b(mark.*done|complete|finish)\b.*\b(reminder|task)\b',
+            r'(delete|cancel|remove)\b.*\breminder\b',
+            r'(move|change|rename|update)\b.*\breminder\b',
+            r'(mark.*done|complete|finish)\b.*\b(reminder|task)\b',
             r'mark\s+.+\s+as\s+done',  # "mark buy milk as done"
-            r'\b(snooze)\b',
-            r'\b(clear|clean up)\b.*\b(finished|done|completed)\b',
+            r'snooze\b',
+            r'(clear|clean up)\b.*\b(finished|done|completed)\b',
             # Same verbs with explicit task noun.
-            r'\b(delete|cancel|remove)\b.*\btask\b',
-            r'\b(move|change|rename|update)\b.*\btask\b',
+            r'(delete|cancel|remove)\b.*\btask\b',
+            r'(move|change|rename|update)\b.*\btask\b',
             # Bare action verbs (no noun): "delete mom", "cancel that", "snooze it".
-            # Chat rarely uses these as the main verb, so route to handler and
-            # let keyword/LLM matching clarify or report no match.
-            r'^\s*(delete|cancel|remove|snooze|complete|finish)\b',
-            r'\b(mark|complete|finish|finished|completed)\b.*\bdone\b',
-            r'\b(i |ive |i\'ve |just )?(finished|completed)\b',
+            r'(delete|cancel|remove|snooze|complete|finish)\b',
+            r'(mark|complete|finish|finished|completed)\b.*\bdone\b',
+            r'(i |ive |i\'ve |just )?(finished|completed)\b',
         ]
-        return any(re.search(p, text) for p in ud_patterns)
+        return any(re.match(p, core) for p in ud_patterns)
     
     # --- Create handling (kept for compatibility; agents own the logic) ---
 

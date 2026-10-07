@@ -237,6 +237,24 @@ class DeskBuddy:
         if self._awaiting_clarification and self._clarification_context:
             return self._handle_clarification(cleaned)
 
+        # We asked the user to name a reminder — this turn answers that.
+        if self.handler.has_pending_title():
+            if self.handler.is_title_cancel(cleaned):
+                return self.handler.cancel_pending_title()
+            if self._is_reminder_command(cleaned):
+                # New command instead of a name — drop the half-built one.
+                self.handler.clear_pending_title()
+            else:
+                intent = self._classify_intent(cleaned, confidence)
+                if intent == 'nonsense':
+                    return confused_response()
+                if intent == 'question':
+                    # Answer it, keep waiting for the name.
+                    return self._chat_with_llm(cleaned, intent)
+                response = self.handler.provide_title(cleaned)
+                self._remember(cleaned, response)
+                return response
+
         intent = self._classify_intent(cleaned, confidence)
 
         if intent == 'reminder_task':

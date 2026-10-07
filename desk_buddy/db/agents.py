@@ -286,6 +286,72 @@ def _shift_now(amount: int, unit: str) -> str:
     return (datetime.now() + delta).isoformat()
 
 
+# --- Title cleanup ("buy milk", not "please buy milk task") -----------------
+# Words that are almost never part of a name. Stripped from the edges of a
+# title, or dropped outright when they ride along with real words.
+
+_TITLE_LEAD = (
+    'please', 'hey', 'um', 'uh', 'uhm', 'er', 'ah', 'so', 'well', 'okay',
+    'ok', 'like', 'just', 'actually', 'yeah', 'yes', 'yep', 'no',
+    'a', 'an', 'the', 'to', 'for', 'about', 'on', 'of',
+    'it is', "it's", 'that is', "that's",
+)
+
+_TITLE_TRAILING = (
+    'please', 'thanks', 'thank you', 'okay', 'ok',
+    'at', 'on', 'for', 'to', 'about', 'and',
+)
+
+# Redundant when they ride along with real words ("dentist reminder").
+# If the whole title is one of these, there is no name at all.
+_TITLE_NOISE_NOUNS = {
+    'reminder', 'reminders', 'task', 'tasks', 'todo', 'todos',
+    'to-do', 'note', 'notes', 'memo', 'alert',
+}
+
+# A title that is only this carries no information — ask for a real name.
+_MEANINGLESS_TITLES = _TITLE_NOISE_NOUNS | {
+    'it', 'that', 'this', 'there', 'something', 'anything', 'stuff',
+    'thing', 'things', 'please', 'hey', 'um', 'uh', 'okay', 'ok',
+}
+
+
+def _strip_words(text: str, words, edge: str) -> str:
+    """Repeatedly strip any of ``words`` off the start/end of ``text``."""
+    words = sorted(words, key=len, reverse=True)  # longest first ("thank you")
+    pattern = r'|'.join(re.escape(w) for w in words)
+    for _ in range(5):
+        if edge == 'lead':
+            cleaned = re.sub(r'^(?:' + pattern + r')\b[\s,]*', '', text,
+                             flags=re.IGNORECASE)
+        else:
+            cleaned = re.sub(r'[\s,]+(?:' + pattern + r')\b[\s.,!?]*$',
+                             '', text, flags=re.IGNORECASE)
+        if cleaned == text:
+            break
+        text = cleaned
+    return text.strip(' ,.')
+
+
+def clean_title(raw: Optional[str]) -> str:
+    """Reduce a raw title to the name a person would actually call it.
+
+    "please buy milk task thanks" -> "buy milk". Returns "" when nothing
+    name-like is left, so the caller knows to ask for a name.
+    """
+    if not raw:
+        return ''
+    text = re.sub(r'\s+', ' ', raw).strip(' ,.')
+    text = _strip_words(text, _TITLE_LEAD, 'lead')
+    text = _strip_words(text, _TITLE_TRAILING, 'trail')
+    tokens = text.split()
+    kept = [t for t in tokens if t.lower().strip('.,!?') not in _TITLE_NOISE_NOUNS]
+    text = ' '.join(kept).strip(' ,.')
+    if not text or text.lower().strip('.,!?') in _MEANINGLESS_TITLES:
+        return ''
+    return text
+
+
 @dataclass
 class Intent:
     """What Agent 1 understood the user to want.
@@ -327,8 +393,10 @@ class IntentAgent:
             core = _strip_lead(text)
             kind = "reminder" if re.search(r"\b(remind|reminder)\b", core) else "task"
             title, due_at, repeat = h._parse_create_command(core, kind)
+            # Drop words that are never part of a name ("please", "task",
+            # "thanks"). Empty means: no name was given — Agent 2 will ask.
             return Intent(action="create", raw=text, kind=kind,
-                          title=title, due_at=due_at, repeat=repeat)
+                          title=clean_title(title), due_at=due_at, repeat=repeat)
         if h._is_list_command(text):
             return Intent(action="list", raw=text)
         if h._is_update_delete_command(text):
@@ -373,7 +441,21 @@ class MatchAgent:
     def _do_create(self, intent: Intent) -> str:
         h = self._handler
         if not intent.title:
-            return "What would you like me to remind you about?"
+            # No name given ("remind me", "remind me at 3pm") — remember the
+            # half-built reminder and ask for a name on this turn.
+            h.set_pending_title(kind=intent.kind, due_at=intent.due_at,
+                                repeat=intent.repeat)
+            if intent.due_at:
+                when = h._speakable_time(intent.due_at)
+                return random.choice([
+                    f"Got the time, {when} — what's it for?",
+                    f"Okay, for {when}. What should I call it?",
+                ])
+            return random.choice([
+                "What should I call it?",
+                "What would you like me to remind you about?",
+                "Sure — what's the reminder about?",
+            ])
         reminder = h.db.create(kind=intent.kind, title=intent.title,
                                due_at=intent.due_at, repeat=intent.repeat)
         if reminder is None:

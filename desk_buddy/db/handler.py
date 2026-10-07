@@ -79,6 +79,8 @@ JSON:"""
     def __init__(self):
         self.db = get_db()
         self.llm = get_llm()
+        # Half-built reminder waiting for a name (see Agent 2 _do_create).
+        self._pending_title: Optional[Dict[str, Any]] = None
         # Multi-agent pipeline. The agents hold this handler and read
         # .db / .llm lazily per call, so test doubles still work.
         self._agents = ReminderOrchestrator(self)
@@ -91,6 +93,56 @@ JSON:"""
     def handle_command(self, text: str) -> str:
         """Main entry point: Agent 1 extracts intent, Agent 2 matches & acts."""
         return self._agents.run(text.strip().lower())
+
+    # --- Pending title: user gave no name, we asked, they answer next turn --
+    _TITLE_CANCEL_WORDS = (
+        'cancel', 'never mind', 'nevermind', 'forget it', 'forget about it',
+        'abort', 'stop', 'actually no', 'no wait',
+    )
+
+    def set_pending_title(self, kind: str = 'task',
+                          due_at: Optional[str] = None,
+                          repeat: str = 'none') -> None:
+        """Hold a half-built reminder until the user names it."""
+        self._pending_title = {'kind': kind, 'due_at': due_at, 'repeat': repeat}
+
+    def has_pending_title(self) -> bool:
+        """Whether we are waiting on the user to name a reminder."""
+        return self._pending_title is not None
+
+    def clear_pending_title(self) -> None:
+        """Drop the half-built reminder (user moved on to something else)."""
+        self._pending_title = None
+
+    def is_title_cancel(self, text: str) -> bool:
+        """Check for 'never mind' style answers to the name question."""
+        lowered = text.lower()
+        return any(w in lowered for w in self._TITLE_CANCEL_WORDS)
+
+    def cancel_pending_title(self) -> str:
+        """Abort the half-built reminder."""
+        self._pending_title = None
+        return random.choice([
+            "Okay, forget it.",
+            "No problem, dropped it.",
+        ])
+
+    def provide_title(self, text: str) -> str:
+        """Fill in the missing name from the user's answer and create it."""
+        from desk_buddy.db.agents import Intent, clean_title
+        title = clean_title(text.strip())
+        if not title:
+            # Still nothing name-like ("it", "please") — ask once more.
+            return random.choice([
+                "Hmm, I need a real name for it — what should I call it?",
+                "Sorry, what should I call it?",
+            ])
+        pending = self._pending_title or {}
+        self._pending_title = None
+        intent = Intent(action='create', raw=text.strip().lower(),
+                        kind=pending.get('kind', 'task'), title=title,
+                        due_at=pending.get('due_at'), repeat=pending.get('repeat', 'none'))
+        return self._agents.match_agent._do_create(intent)
     
     def _is_create_command(self, text: str) -> bool:
         # A question about reminders ("when you add a reminder...?") is not
@@ -233,11 +285,10 @@ JSON:"""
 
                 due_at = self._parse_time_expression(time_str, ptype)
                 break
-        
-        if not title:
-            title = text.strip(' ,.')
-        
-        return title.strip() if title else None, due_at, repeat
+
+        # An empty title means no name was given ("remind me at 3pm") — report
+        # it as missing so Agent 2 asks, instead of echoing the time back.
+        return title.strip() or None, due_at, repeat
     
     def _parse_time_expression(self, expr: str, ptype: str) -> Optional[str]:
         """Parse time expression to ISO 8601."""

@@ -14,6 +14,7 @@ from desk_buddy.db.agents import (
     NOT_A_COMMAND,
     _strip_lead,
     _BARE_COMMAND_VERBS,
+    fallback_update_changes,
 )
 
 
@@ -51,6 +52,8 @@ Examples:
 "Rename buy milk to buy oat milk" -> {{"action": "update", "target": "buy milk", "changes": {{"title": "buy oat milk"}}}}
 "Mark buy milk as done" -> {{"action": "complete", "target": "buy milk", "changes": {{}}}}
 "Snooze that for 10 minutes" -> {{"action": "update", "target": "that", "changes": {{"due_at": "2024-01-15T10:10:00"}}}}
+"Move my 3pm reminder to 4 PM" -> {{"action": "update", "target": "3pm", "changes": {{"due_at": "2024-01-15T16:00:00"}}}}
+"Delete my reminder for tomorrow" -> {{"action": "delete", "target": "tomorrow", "changes": {{}}}}
 
 Current time: {current_time}
 User command: {command}
@@ -124,6 +127,9 @@ JSON:"""
             r'\b(when is my|what time is my)\b',
             r'\bwhat\'s on my\b',
             r'\bwhat is on my\b',
+            # Due-date lookups: "what's due tomorrow?", "anything due friday?"
+            # (anchored at a question word so "the bill is due..." stays chat).
+            r'^(what\'?s|whats|what is|what|which|show|list|do i|have i got|is there|anything)\b.*\bdue\b',
         ]
         return any(re.search(p, norm) for p in list_patterns)
     
@@ -146,8 +152,11 @@ JSON:"""
             # Same verbs with explicit task noun.
             r'(delete|cancel|remove)\b.*\btask\b',
             r'(move|change|rename|update)\b.*\btask\b',
-            # Bare action verbs (no noun): "delete mom", "cancel that", "snooze it".
-            r'(delete|cancel|remove|snooze|complete|finish)\b',
+            # Bare action verbs (no noun): "delete mom", "cancel that", "snooze it",
+            # "rename buy milk to oat milk". Move/change/update/mark need a
+            # target word so chat ("move on", "change the subject") stays chat.
+            r'(delete|cancel|remove|snooze|complete|finish|rename)\b',
+            r'(move|change|update|mark)\b.*\b(reminder|task|it|that|this|them)\b',
             r'(mark|complete|finish|finished|completed)\b.*\bdone\b',
             r'(i |ive |i\'ve |just )?(finished|completed)\b',
         ]
@@ -382,7 +391,8 @@ JSON:"""
                 best_match = r
         
         if best_match and best_score > 0:
-            return self._apply_change(best_match, action, {})
+            changes = fallback_update_changes(action, text)
+            return self._apply_change(best_match, action, changes)
         
         return "I couldn't find that one. Want me to list your reminders?"
     

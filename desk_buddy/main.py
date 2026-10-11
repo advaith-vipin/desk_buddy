@@ -5,7 +5,7 @@ import re
 import threading
 import time
 import queue
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Optional, Callable, Tuple
 from desk_buddy.audio.capture import AudioCapture
 from desk_buddy.stt.engine import STTEngine
@@ -18,6 +18,57 @@ from desk_buddy.tools.websearch import get_search
 from desk_buddy.scheduler.reminder_scheduler import ReminderScheduler, get_scheduler, stop_scheduler
 from desk_buddy.utils.config import config
 from desk_buddy.utils.logging import state_logger, logger, setup_logging
+
+
+# Said when a reminder fires — varied so it never sounds canned.
+_ANNOUNCE_OPENERS = [
+    "Hey, you have a reminder called",
+    "Heads up! You have a reminder called",
+    "Don't forget — your reminder called",
+    "It's time! You have a reminder called",
+]
+
+
+def _announce_when(due_at: Optional[str]) -> str:
+    """Relative due time the way a person would say it ("today at 5:00 P M").
+
+    Spells out A M / P M with spaces: the TTS voice reads "5PM" badly.
+    Returns "" when there is no usable due time.
+    """
+    if not due_at:
+        return ""
+    try:
+        dt = datetime.fromisoformat(due_at)
+    except Exception:
+        return ""
+    today = datetime.now().date()
+    if dt.date() == today:
+        day = "today"
+    elif dt.date() == (today + timedelta(days=1)):
+        day = "tomorrow"
+    elif dt.date() == (today - timedelta(days=1)):
+        day = "yesterday"
+    else:
+        day = dt.strftime("on %A")
+    clock = dt.strftime("%-I:%M %p").replace("AM", "A M").replace("PM", "P M")
+    return f"{day} at {clock}"
+
+
+def announce_reminder_text(reminder) -> str:
+    """Natural spoken sentence for a due reminder.
+
+    "Hey, you have a reminder called 'Chess class' today at 5:00 P M."
+    One-time reminders add that they've been cleared.
+    """
+    title = getattr(reminder, "title", None) or "it"
+    when = _announce_when(getattr(reminder, "due_at", None))
+    if when:
+        msg = f"{random.choice(_ANNOUNCE_OPENERS)} '{title}' {when}."
+    else:
+        msg = f"{random.choice(_ANNOUNCE_OPENERS)} '{title}'."
+    if getattr(reminder, "one_time", 0):
+        msg += " Since it was a one-time reminder, I've deleted it."
+    return msg
 
 
 # Said when an utterance doesn't make sense — varied so it never sounds canned.
@@ -650,13 +701,7 @@ class DeskBuddy:
             try:
                 reminder = self._pending_reminder_queue.get_nowait()
                 # Wait for current turn to finish (we're between turns now)
-                msg = f"Reminder: {reminder.title}"
-                if reminder.due_at:
-                    try:
-                        dt = datetime.fromisoformat(reminder.due_at)
-                        msg += f" (was due {dt.strftime('%I:%M %p')})"
-                    except:
-                        pass
+                msg = announce_reminder_text(reminder)
                 self._emit('output', msg)
                 self._speak(msg)
             except queue.Empty:

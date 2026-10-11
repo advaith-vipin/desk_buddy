@@ -103,7 +103,7 @@ _TIME_RE = re.compile(r'\b(\d{1,2})(?::(\d{2}))?\s*(am|pm|a\.m\.|p\.m\.)\b')
 _TIME24_RE = re.compile(r'\b([01]?\d|2[0-3]):([0-5]\d)\b')
 
 _TIME_WORDS = set(_WEEKDAYS) | set(_DAYPARTS) | {
-    'today', 'tomorrow', 'tonight', 'am', 'pm', 'a.m.', 'p.m.',
+    'today', 'tomorrow', 'yesterday', 'tonight', 'am', 'pm', 'a.m.', 'p.m.',
     'at', 'on', 'for', 'my', 'the', 'a', 'an', 'that', 'this', 'it',
     'reminder', 'reminders', 'task', 'tasks',
 }
@@ -114,13 +114,16 @@ def parse_time_reference(text: str) -> Optional[Dict]:
     "minute", "daypart", "label"} or None when there is nothing to match on.
 
     Handles "3pm", "3:30 pm", "15:00", "tomorrow", "today", "tonight",
-    weekday names, and dayparts — alone or combined ("tomorrow at 3pm").
+    "yesterday", weekday names, and dayparts — alone or combined
+    ("tomorrow at 3pm", "yesterday at 5pm").
     """
     lowered = text.lower()
     ref: Dict = {'date': None, 'weekday': None, 'hour': None,
                  'minute': None, 'daypart': None}
 
-    if re.search(r'\btomorrow\b', lowered):
+    if re.search(r'\byesterday\b', lowered):
+        ref['date'] = 'yesterday'
+    elif re.search(r'\btomorrow\b', lowered):
         ref['date'] = 'tomorrow'
     elif re.search(r'\btonight\b', lowered):
         ref['date'] = 'today'
@@ -179,6 +182,7 @@ def items_matching_time(ref: Dict, items: List[Reminder]) -> List[Reminder]:
     from datetime import date as _date
     today = _date.today()
     tomorrow = _date.fromordinal(today.toordinal() + 1)
+    yesterday = _date.fromordinal(today.toordinal() - 1)
     matched = []
     for item in items:
         if not item.due_at:
@@ -190,6 +194,8 @@ def items_matching_time(ref: Dict, items: List[Reminder]) -> List[Reminder]:
         if ref['date'] == 'today' and due.date() != today:
             continue
         if ref['date'] == 'tomorrow' and due.date() != tomorrow:
+            continue
+        if ref['date'] == 'yesterday' and due.date() != yesterday:
             continue
         if ref['weekday'] is not None and due.weekday() != ref['weekday']:
             continue
@@ -296,6 +302,8 @@ def _strip_time_expression(text: str) -> str:
     cleaned = text
     for pattern in (
         r'\b(tomorrow|today)\s+at\s+\d{1,2}(?::\d{2})?\s*(?:am|pm|a\.m\.|p\.m\.)',
+        r'\byesterday\b',
+        r'\blast\s+(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b',
         r'\bat\s+\d{1,2}(?::\d{2})?\s*(?:am|pm|a\.m\.|p\.m\.)?',
         r'\b\d{1,2}(?::\d{2})?\s*(?:am|pm|a\.m\.|p\.m\.)',
         r'\b\d{1,2}:\d{2}\b',
@@ -313,14 +321,21 @@ def _strip_time_expression(text: str) -> str:
 
 
 def _fallback_due(expr: str) -> Optional[str]:
-    """Turn "4pm", "Friday at 4pm", "tomorrow", "Oct 15" into ISO, or None."""
+    """Turn "4pm", "Friday at 4pm", "tomorrow", "Oct 15" into ISO, or None.
+
+    Past dates never come back past: "yesterday" / "last Friday" roll to
+    the same weekday next week, a passed weekday rolls to next week, and
+    a recent-past month/day (within 7 days) rolls +7 days so it lands on
+    the upcoming matching date instead of firing immediately.
+    """
     from dateutil.relativedelta import relativedelta
     from dateutil import parser as date_parser
     now = datetime.now()
     lowered = expr.lower()
 
-    # Combined / single references first (weekday+time handled exactly).
-    ref = parse_time_reference(expr)
+    # "last Friday" means the Friday in question — treat it as Friday and
+    # let the roll-forward below land it upcoming.
+    ref = parse_time_reference(re.sub(r'\blast\b', ' ', expr))
     if ref is not None:
         if ref['weekday'] is not None and ref['hour'] is not None:
             days_ahead = (ref['weekday'] - now.weekday()) % 7
@@ -334,6 +349,15 @@ def _fallback_due(expr: str) -> Optional[str]:
             days_ahead = (ref['weekday'] - now.weekday()) % 7 or 7
             return (now + relativedelta(days=days_ahead)).replace(
                 hour=9, minute=0, second=0, microsecond=0).isoformat()
+        if ref['date'] == 'yesterday':
+            # Same weekday next week, keeping any given time of day.
+            base = now.date().fromordinal(now.date().toordinal() + 6)
+            if ref['hour'] is not None:
+                return datetime(base.year, base.month, base.day,
+                                ref['hour'], ref['minute']).isoformat()
+            hour = {'morning': 9, 'afternoon': 14, 'evening': 19, 'night': 22}.get(
+                ref['daypart'], 9)
+            return datetime(base.year, base.month, base.day, hour, 0).isoformat()
         if ref['date'] in ('today', 'tomorrow') and ref['hour'] is not None:
             base = now.date() if ref['date'] == 'today' else now.date().fromordinal(
                 now.date().toordinal() + 1)
@@ -376,11 +400,16 @@ def _fallback_due(expr: str) -> Optional[str]:
         # month/day number.
         if re.search(r'\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?|\d{1,2}(?:st|nd|rd|th)?\b.*\b\d|\b\d{1,2}[/-]\d{1,2})\b', lowered):
             if parsed <= now:
-                # Date without a year that already passed -> next year.
-                try:
-                    parsed = parsed.replace(year=parsed.year + 1)
-                except ValueError:
-                    pass
+                if (now - parsed).days < 7:
+                    # Said a day in the last week ("October 5" on the 11th):
+                    # they mean the upcoming matching date, i.e. +7 days.
+                    parsed += relativedelta(days=7)
+                else:
+                    # Older date without a year that passed -> next year.
+                    try:
+                        parsed = parsed.replace(year=parsed.year + 1)
+                    except ValueError:
+                        pass
             return parsed.isoformat()
     except Exception:
         pass

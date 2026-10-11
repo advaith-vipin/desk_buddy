@@ -11,6 +11,7 @@ from desk_buddy.utils.logging import logger
 from desk_buddy.db.agents import (
     ReminderOrchestrator,
     NOT_A_COMMAND,
+    _WEEKDAYS,
     _strip_lead,
     fallback_update_changes,
 )
@@ -281,19 +282,26 @@ JSON:"""
         found_due: Optional[str] = None
         found_span: Optional[tuple] = None
         for pattern, ptype in (
+            (r'\byesterday\s+at\s+(\d{1,2}\s*(?:am|pm|a\.m\.|p\.m\.))', 'datetime'),
+            (r'\b((?:this|last|next)\s+)?(monday|tuesday|wednesday|thursday|friday|saturday|sunday)\s+at\s+(\d{1,2}\s*(?:am|pm|a\.m\.|p\.m\.))', 'datetime'),
             (r'\b(tomorrow|today)\s+at\s+(\d{1,2}\s*(?:am|pm|a\.m\.|p\.m\.))', 'datetime'),
             (r'\bat\s+(\d{1,2}\s*(?:am|pm|a\.m\.|p\.m\.))', 'time'),
             (r'\bat\s+(\d{1,2}:\d{2}\s*(?:am|pm|a\.m\.|p\.m\.|))', 'time'),
             (r'\bat\s+(\d{1,2}:\d{2})', 'time'),
             (r'\b(\d{1,2}\s*(?:am|pm))\b', 'time'),
+            (r'\b(yesterday)\b', 'day'),
+            (r'\b((?:this|last|next)\s+)?(monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b', 'day'),
             (r'\b(tomorrow|today)\b', 'day'),
+            (r'\b\d{1,2}(?:st|nd|rd|th)?\s+(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b', 'date'),
+            (r'\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s+\d{1,2}(?:st|nd|rd|th)?\b', 'date'),
+            (r'\b\d{1,2}[/-]\d{1,2}(?:[/-]\d{2,4})?\b', 'date'),
             (r'\b(in\s+\d+\s+(?:minutes?|hours?|days?))\b', 'relative'),
         ):
             m = re.search(pattern, answer_text, re.IGNORECASE)
             if m:
                 try:
                     found_due = self._parse_time_expression(
-                        m.group(0) if ptype == 'datetime' else m.group(1), ptype)
+                        m.group(1) if ptype == 'time' else m.group(0), ptype)
                 except Exception:
                     found_due = None
                 found_span = (m.start(), m.end())
@@ -448,12 +456,12 @@ JSON:"""
             r'(tick|check|cross)\b.*\boff\b',
             r'(wrap(ped)?\s+up)\b',
             r'(move|change|update|mark|reschedule|postpone|push|shift|delay|drop|discard|erase)\b.*\b(reminder|task|it|that|this|them)\b',
-            r'(move|change|update|reschedule|postpone|push|shift|delay)\b.*\bto\b.*(\d|am\b|pm\b|a\.m\.|p\.m\.|today|tomorrow|tonight|monday|tuesday|wednesday|thursday|friday|saturday|sunday|morning|afternoon|evening|night)\b',
+            r'(move|change|update|reschedule|postpone|push|shift|delay)\b.*\bto\b.*(\d|am\b|pm\b|a\.m\.|p\.m\.|today|tomorrow|yesterday|tonight|monday|tuesday|wednesday|thursday|friday|saturday|sunday|morning|afternoon|evening|night)\b',
             # Name/date updates without a noun: "change call mom to call dad",
-            # "rename X to Y", "update the name/date of X". The "to" (or
-            # name/date word) makes these unambiguous — bare "change the
-            # subject" / "move on" still stays chat.
-            r'(rename|change|update|retitle|relabel)\b.*\bto\b',
+            # "rename X to Y", "move X to yesterday", "update the name/date
+            # of X". The "to" (or name/date word) makes these unambiguous —
+            # bare "change the subject" / "move on" still stays chat.
+            r'(rename|change|update|move|retitle|relabel)\b.*\bto\b',
             r'(rename|change|update|retitle)\b.*\b(name|title)\b',
             r'(move|reschedule|postpone|push|shift|delay|defer|prepone)\b.*\b(date|time|due)\b',
             r'(reschedule|postpone|push|shift|delay|defer|prepone)\b.*\bto\b',
@@ -513,14 +521,23 @@ JSON:"""
         
         # Try to extract time expressions (day-anchored first so
         # "tomorrow at 9am" doesn't match bare "at 9am" and leak
-        # "tomorrow" into the title).
+        # "tomorrow" into the title). Past dates ("yesterday",
+        # "last Friday", a passed weekday) roll forward to the upcoming
+        # matching date — never the past.
         time_patterns = [
+            (r'\byesterday\s+at\s+(\d{1,2}\s*(?:am|pm|a\.m\.|p\.m\.))', 'datetime'),
+            (r'\b((?:this|last|next)\s+)?(monday|tuesday|wednesday|thursday|friday|saturday|sunday)\s+at\s+(\d{1,2}\s*(?:am|pm|a\.m\.|p\.m\.))', 'datetime'),
             (r'\b(tomorrow|today)\s+at\s+(\d{1,2}\s*(?:am|pm|a\.m\.|p\.m\.))', 'datetime'),
             (r'\bat\s+(\d{1,2}\s*(?:am|pm|a\.m\.|p\.m\.))', 'time'),
             (r'\bat\s+(\d{1,2}:\d{2}\s*(?:am|pm|a\.m\.|p\.m\.|))', 'time'),
             (r'\bat\s+(\d{1,2}:\d{2})', 'time'),
             (r'\b(\d{1,2}\s*(?:am|pm))\b', 'time'),
+            (r'\b(yesterday)\b', 'day'),
+            (r'\b((?:this|last|next)\s+)?(monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b', 'day'),
             (r'\b(tomorrow|today)\b', 'day'),
+            (r'\b\d{1,2}(?:st|nd|rd|th)?\s+(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b', 'date'),
+            (r'\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s+\d{1,2}(?:st|nd|rd|th)?\b', 'date'),
+            (r'\b\d{1,2}[/-]\d{1,2}(?:[/-]\d{2,4})?\b', 'date'),
             (r'\b(next\s+\w+day)\b', 'day'),  # next monday, etc.
             (r'\b(in\s+\d+\s+(?:minutes?|hours?|days?))\b', 'relative'),
         ]
@@ -528,9 +545,10 @@ JSON:"""
         for pattern, ptype in time_patterns:
             match = re.search(pattern, text, re.IGNORECASE)
             if match:
-                # Datetime patterns carry the day in group 1 and the clock
-                # in group 2 — the whole match is the time expression.
-                time_str = match.group(0) if ptype == 'datetime' else match.group(1)
+                # Only 'time' carries the clock in group 1; every other
+                # pattern is a whole-match expression (the optional
+                # this/last/next prefix may leave group 1 empty/partial).
+                time_str = match.group(1) if ptype == 'time' else match.group(0)
                 # Remove the time expression from title
                 title = text[:match.start()] + text[match.end():]
                 title = re.sub(r'\s+', ' ', title).strip(' ,.')
@@ -565,18 +583,34 @@ JSON:"""
                 return due.isoformat()
             
             elif ptype == 'datetime':
-                # "tomorrow at 3pm": dateutil ignores the day word, so pin
-                # the date ourselves and take only the clock from dateutil.
+                # Day-anchored times: dateutil ignores words like "tomorrow",
+                # so pin the date ourselves and take only the clock from
+                # dateutil. Past dates ("yesterday", a passed weekday) roll
+                # forward to the upcoming matching date — never the past.
                 parsed_time = date_parser.parse(expr, fuzzy=True).time()
                 base = now.date()
+                weekday_found = None
+                for name, idx in _WEEKDAYS.items():
+                    if re.search(r'\b' + name + r'\b', expr):
+                        weekday_found = idx
+                        break
                 if 'tomorrow' in expr:
                     base = base.fromordinal(base.toordinal() + 1)
+                elif 'yesterday' in expr:
+                    base = base.fromordinal(base.toordinal() + 6)
+                elif weekday_found is not None:
+                    base = base.fromordinal(
+                        base.toordinal() + (weekday_found - now.weekday()) % 7)
                 due = datetime.combine(base, parsed_time)
                 if due <= now:
-                    due += relativedelta(days=1)
+                    due += relativedelta(
+                        days=7 if (weekday_found is not None or 'yesterday' in expr) else 1)
                 return due.isoformat()
             
             elif ptype == 'day':
+                if 'yesterday' in expr:
+                    day = now.date().fromordinal(now.date().toordinal() + 6)
+                    return datetime(day.year, day.month, day.day, 9, 0).isoformat()
                 if 'tomorrow' in expr:
                     due = now + relativedelta(days=1)
                     due = due.replace(hour=9, minute=0, second=0, microsecond=0)
@@ -587,11 +621,37 @@ JSON:"""
                         due += relativedelta(days=1)
                     return due.isoformat()
                 else:
+                    # Bare / this / last / next weekday: next upcoming
+                    # matching date, never the past.
+                    for name, idx in _WEEKDAYS.items():
+                        if re.search(r'\b' + name + r'\b', expr):
+                            due = (now + relativedelta(
+                                days=(idx - now.weekday()) % 7)).replace(
+                                    hour=9, minute=0, second=0, microsecond=0)
+                            if due <= now:
+                                due += relativedelta(days=7)
+                            return due.isoformat()
                     # "next monday" etc.
                     parsed = date_parser.parse(expr, fuzzy=True)
                     if parsed <= now:
                         parsed += relativedelta(weeks=1)
                     return parsed.isoformat()
+            
+            elif ptype == 'date':
+                # Explicit calendar date ("october 15", "15 oct", "12/25").
+                default = now.replace(hour=9, minute=0, second=0, microsecond=0)
+                parsed = date_parser.parse(expr, fuzzy=True, default=default)
+                if parsed <= now:
+                    if (now - parsed).days < 7:
+                        # Said a day in the last week: they mean the
+                        # upcoming matching date, i.e. +7 days.
+                        parsed += relativedelta(days=7)
+                    else:
+                        try:
+                            parsed = parsed.replace(year=parsed.year + 1)
+                        except ValueError:
+                            parsed += relativedelta(days=7)
+                return parsed.isoformat()
             
             elif ptype == 'relative':
                 # "in 10 minutes", "in 2 hours"

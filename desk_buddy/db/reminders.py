@@ -20,6 +20,7 @@ class Reminder:
     status: str  # 'pending', 'done', 'cancelled'
     created_at: str
     updated_at: str
+    one_time: int = 0  # 1 = delete after it fires, 0 = keep as done
     
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -31,10 +32,12 @@ class Reminder:
             'status': self.status,
             'created_at': self.created_at,
             'updated_at': self.updated_at,
+            'one_time': self.one_time,
         }
     
     @classmethod
     def from_row(cls, row: sqlite3.Row) -> 'Reminder':
+        keys = set(row.keys())
         return cls(
             id=row['id'],
             kind=row['kind'],
@@ -44,6 +47,7 @@ class Reminder:
             status=row['status'],
             created_at=row['created_at'],
             updated_at=row['updated_at'],
+            one_time=int(row['one_time']) if 'one_time' in keys and row['one_time'] is not None else 0,
         )
 
 
@@ -79,9 +83,15 @@ class RemindersDB:
                     repeat TEXT NOT NULL DEFAULT 'none' CHECK(repeat IN ('none', 'daily', 'weekdays', 'weekly')),
                     status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending', 'done', 'cancelled')),
                     created_at TEXT NOT NULL,
-                    updated_at TEXT NOT NULL
+                    updated_at TEXT NOT NULL,
+                    one_time INTEGER NOT NULL DEFAULT 0
                 )
             ''')
+            # Migration for DBs created before the one_time column existed.
+            try:
+                conn.execute('SELECT one_time FROM reminders LIMIT 1')
+            except Exception:
+                conn.execute('ALTER TABLE reminders ADD COLUMN one_time INTEGER NOT NULL DEFAULT 0')
             
             # Index for faster queries
             conn.execute('CREATE INDEX IF NOT EXISTS idx_reminders_status ON reminders(status)')
@@ -117,6 +127,7 @@ class RemindersDB:
         title: str,
         due_at: Optional[str] = None,
         repeat: str = 'none',
+        one_time: int = 0,
     ) -> Optional[Reminder]:
         """Create a new reminder or task."""
         can_add, msg = self.can_add()
@@ -128,9 +139,9 @@ class RemindersDB:
         with self._lock:
             with self._get_connection() as conn:
                 cursor = conn.execute(
-                    '''INSERT INTO reminders (kind, title, due_at, repeat, status, created_at, updated_at)
-                       VALUES (?, ?, ?, ?, 'pending', ?, ?)''',
-                    (kind, title, due_at, repeat, now, now)
+                    '''INSERT INTO reminders (kind, title, due_at, repeat, status, created_at, updated_at, one_time)
+                       VALUES (?, ?, ?, ?, 'pending', ?, ?, ?)''',
+                    (kind, title, due_at, repeat, now, now, int(bool(one_time)))
                 )
                 conn.commit()
                 reminder_id = cursor.lastrowid
@@ -187,6 +198,7 @@ class RemindersDB:
         due_at: Optional[str] = None,
         repeat: Optional[str] = None,
         status: Optional[str] = None,
+        one_time: Optional[int] = None,
     ) -> Optional[Reminder]:
         """Update a reminder."""
         with self._lock:
@@ -207,6 +219,9 @@ class RemindersDB:
                 if status is not None:
                     updates.append("status = ?")
                     params.append(status)
+                if one_time is not None:
+                    updates.append("one_time = ?")
+                    params.append(int(bool(one_time)))
                 
                 if not updates:
                     return self.get(reminder_id)

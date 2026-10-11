@@ -1,8 +1,7 @@
 """Reminder command handler with natural language processing."""
 import random
 import re
-import json
-from datetime import datetime, time as dt_time
+from datetime import datetime
 from typing import Optional, List, Tuple, Dict, Any
 from dateutil import parser as date_parser
 from dateutil.relativedelta import relativedelta
@@ -13,7 +12,6 @@ from desk_buddy.db.agents import (
     ReminderOrchestrator,
     NOT_A_COMMAND,
     _strip_lead,
-    _BARE_COMMAND_VERBS,
     fallback_update_changes,
 )
 
@@ -45,6 +43,7 @@ Rules:
 - action: "delete" for delete/cancel/remove, "update" for move/rename/change/snooze, "complete" for mark done/finish
 - target: brief identifier like "call mom", "dentist appointment", "buy milk"
 - changes: only include fields that are changing; use ISO 8601 for due_at; repeat values: none/daily/weekdays/weekly
+- due_at MUST be after Current time above: derive its date from Current time, never copy the 2024 year from the examples below.
 
 Examples:
 "Delete the reminder about Mom" -> {{"action": "delete", "target": "call mom", "changes": {{}}}}
@@ -81,6 +80,8 @@ JSON:"""
         self.llm = get_llm()
         # Half-built reminder waiting for a name (see Agent 2 _do_create).
         self._pending_title: Optional[Dict[str, Any]] = None
+        # Reminder waiting for a one-time yes/no answer (see provide_title).
+        self._pending_one_time: Optional[Dict[str, Any]] = None
         # Multi-agent pipeline. The agents hold this handler and read
         # .db / .llm lazily per call, so test doubles still work.
         self._agents = ReminderOrchestrator(self)
@@ -94,17 +95,49 @@ JSON:"""
         """Main entry point: Agent 1 extracts intent, Agent 2 matches & acts."""
         return self._agents.run(text.strip().lower())
 
-    # --- Pending title: user gave no name, we asked, they answer next turn --
-    _TITLE_CANCEL_WORDS = (
-        'cancel', 'never mind', 'nevermind', 'forget it', 'forget about it',
-        'abort', 'stop', 'actually no', 'no wait',
+    # --- Pending title: every create asks for a name next turn ------------
+    # Bare affirmations / confirmations of the guessed name ("yes", "yeah
+    # that's it"). When the answer carries no name but confirms the guess,
+    # the guess itself becomes the title.
+    _TITLE_CONFIRM_PHRASES = (
+        "that's it", "thats it", "that is it", "that's all", "thats all",
+        "that is all", "that's right", "that's good", "that's perfect",
+        "sounds good",
     )
+    _TITLE_CONFIRM_AFFIRM = frozenset({
+        'yes', 'yeah', 'yep', 'yup', 'sure', 'okay', 'ok', 'alright',
+        'correct', 'right', 'exactly', 'perfect', 'good', 'great',
+    })
+    _TITLE_CONFIRM_FILLER = frozenset({
+        'that', "that's", 'thats', 'that’s', 'it', 'is', "it's", 'its',
+        'this', 'so', 'well', 'please', 'thanks', 'thank', 'you',
+        'um', 'uh', 'uhm', 'er', 'ah', 'sounds',
+    })
+
+    @classmethod
+    def _is_title_confirm(cls, raw: str) -> bool:
+        """Whether ``raw`` only confirms the guessed name (no new name)."""
+        lowered = re.sub(r'\s+', ' ', raw.strip().lower()).strip(' ,.')
+        if not lowered:
+            return False
+        if lowered in cls._TITLE_CONFIRM_PHRASES:
+            return True
+        words = re.findall(r"[a-z']+", lowered)
+        if not words:
+            return False
+        allowed = cls._TITLE_CONFIRM_AFFIRM | cls._TITLE_CONFIRM_FILLER
+        if any(w in cls._TITLE_CONFIRM_AFFIRM for w in words) and all(w in allowed for w in words):
+            return True
+        return False
 
     def set_pending_title(self, kind: str = 'task',
                           due_at: Optional[str] = None,
-                          repeat: str = 'none') -> None:
+                          repeat: str = 'none',
+                          suggested_title: Optional[str] = None) -> None:
         """Hold a half-built reminder until the user names it."""
-        self._pending_title = {'kind': kind, 'due_at': due_at, 'repeat': repeat}
+        self._pending_title = {'kind': kind, 'due_at': due_at,
+                               'repeat': repeat,
+                               'suggested_title': suggested_title}
 
     def has_pending_title(self) -> bool:
         """Whether we are waiting on the user to name a reminder."""
@@ -115,9 +148,20 @@ JSON:"""
         self._pending_title = None
 
     def is_title_cancel(self, text: str) -> bool:
-        """Check for 'never mind' style answers to the name question."""
-        lowered = text.lower()
-        return any(w in lowered for w in self._TITLE_CANCEL_WORDS)
+        """Check for 'never mind' style answers to the name question.
+
+        Matched as a whole utterance so names like "bus stop" or "cancel
+        appointment" don't accidentally abort — only a bare abort does.
+        """
+        lowered = re.sub(r'\s+', ' ', text.strip().lower()).strip(' ,.')
+        if not lowered:
+            return False
+        return bool(re.match(
+            r'^(please\s+)?(cancel(\s+(that|it|this|everything))?|'
+            r'never\s?mind|forget(\s+it|\s+about\s+it)?|'
+            r'abort|stop|actually\s+no|no\s+wait)\s*[.,!]*$',
+            lowered,
+        ))
 
     def cancel_pending_title(self) -> str:
         """Abort the half-built reminder."""
@@ -127,27 +171,192 @@ JSON:"""
             "No problem, dropped it.",
         ])
 
-    def provide_title(self, text: str) -> str:
-        """Fill in the missing name from the user's answer and create it."""
-        from desk_buddy.db.agents import Intent, clean_title
-        title = clean_title(text.strip())
-        if not title:
-            # Still nothing name-like ("it", "please") — ask once more.
+    # --- Pending one-time: every timed reminder asks if it is one-time -----
+    _ONE_TIME_YES = frozenset({
+        'yes', 'yeah', 'yep', 'yup', 'sure', 'yuppers', 'okay', 'ok',
+        'please', 'do', 'definitely', 'absolutely', 'ofcourse',
+        'course', 'right', 'correct', 'exactly', 'delete', 'remove',
+        'onetime', 'once',
+    })
+    _ONE_TIME_NO = frozenset({
+        'no', 'nope', 'nah', 'not', 'never', 'keep', 'dont',
+        "don't", 'recurring', 'repeat', 'repeating',
+    })
+
+    def has_pending_one_time(self) -> bool:
+        """Whether we are waiting on a one-time yes/no answer."""
+        return self._pending_one_time is not None
+
+    def clear_pending_one_time(self) -> None:
+        """Drop the one-time question (user moved on; reminder is kept)."""
+        self._pending_one_time = None
+
+    def cancel_pending_one_time(self) -> str:
+        """Abort the one-time question but keep the reminder."""
+        self._pending_one_time = None
+        return random.choice([
+            "Okay, I'll keep it on your list.",
+            "No problem, I'll keep it.",
+        ])
+
+    @staticmethod
+    def _parse_one_time_answer(text: str) -> Optional[bool]:
+        """Parse a yes/no answer: True=yes, False=no, None=unclear."""
+        lowered = re.sub(r'\s+', ' ', text.strip().lower()).strip(' ,.?!')
+        if not lowered:
+            return None
+        words = set(re.findall(r"[a-z']+", lowered))
+        if not words:
+            return None
+        # Explicit "one time" / "one-time" phrasing wins over single words.
+        if re.search(r'\bone[\s\-]*time\b', lowered):
+            if words & {'not', 'no', "don't", 'dont', 'never', 'nope'}:
+                return False
+            return True
+        has_yes = bool(words & ReminderHandler._ONE_TIME_YES)
+        has_no = bool(words & ReminderHandler._ONE_TIME_NO)
+        if has_yes and not has_no:
+            return True
+        if has_no and not has_yes:
+            return False
+        return None
+
+    def answer_one_time(self, text: str) -> str:
+        """Handle the user's yes/no to 'Is this a one-time reminder?'.
+
+        Yes -> flag one_time=1 (scheduler deletes it after it fires).
+        No  -> keep one_time=0 (it stays as done after it fires).
+        """
+        pending = self._pending_one_time or {}
+        reminder_id = pending.get('id')
+        title = pending.get('title', 'it')
+        reminder = self.db.get(reminder_id) if reminder_id else None
+        # Reminder already gone (deleted elsewhere) — just move on.
+        if reminder is None:
+            self._pending_one_time = None
+            return "Okay."
+
+        if self.is_title_cancel(text):
+            self._pending_one_time = None
+            return self.cancel_pending_one_time()
+
+        answer = self._parse_one_time_answer(text)
+        if answer is True:
+            # One-time reminders never repeat — force repeat off.
+            self.db.update(reminder_id, one_time=1, repeat='none')
+            self._pending_one_time = None
             return random.choice([
-                "Hmm, I need a real name for it — what should I call it?",
-                "Sorry, what should I call it?",
+                f"Got it, '{title}' is one-time — I'll delete it after it goes off.",
+                f"Okay, I'll delete '{title}' after it reminds you.",
             ])
+        if answer is False:
+            self.db.update(reminder_id, one_time=0)
+            self._pending_one_time = None
+            return random.choice([
+                f"Okay, I'll keep '{title}' on your list after it goes off.",
+                f"Got it, '{title}' will stay on your list.",
+            ])
+        return "Just to confirm — is it a one-time reminder? Say yes or no."
+
+    def provide_title(self, text: str) -> str:
+        """Fill in the name from the user's answer and create it.
+
+        Only the name reaches the DB: anything the user says after the name
+        ("buy milk, that's it", "call mom oh and also...") is filtered out
+        by :func:`clean_title`. A repeated time mention is stripped (the
+        pending due time wins); when we have no due time yet, one found in
+        the answer is kept as the due time instead of polluting the title.
+        """
+        from desk_buddy.db.agents import clean_title
+        raw = text.strip()
         pending = self._pending_title or {}
+        kind = pending.get('kind', 'task')
+        due_at = pending.get('due_at')
+        repeat = pending.get('repeat', 'none')
+        suggested = (pending.get('suggested_title') or '').strip()
+
+        # Pull a due time out of the answer when we don't have one yet, and
+        # strip time mentions so they don't pollute the stored name.
+        answer_text = raw
+        found_due: Optional[str] = None
+        found_span: Optional[tuple] = None
+        for pattern, ptype in (
+            (r'\b(tomorrow|today)\s+at\s+(\d{1,2}\s*(?:am|pm|a\.m\.|p\.m\.))', 'datetime'),
+            (r'\bat\s+(\d{1,2}\s*(?:am|pm|a\.m\.|p\.m\.))', 'time'),
+            (r'\bat\s+(\d{1,2}:\d{2}\s*(?:am|pm|a\.m\.|p\.m\.|))', 'time'),
+            (r'\bat\s+(\d{1,2}:\d{2})', 'time'),
+            (r'\b(\d{1,2}\s*(?:am|pm))\b', 'time'),
+            (r'\b(tomorrow|today)\b', 'day'),
+            (r'\b(in\s+\d+\s+(?:minutes?|hours?|days?))\b', 'relative'),
+        ):
+            m = re.search(pattern, answer_text, re.IGNORECASE)
+            if m:
+                try:
+                    found_due = self._parse_time_expression(m.group(1), ptype)
+                except Exception:
+                    found_due = None
+                found_span = (m.start(), m.end())
+                break
+        if found_span is not None:
+            without_time = (answer_text[:found_span[0]] + ' ' + answer_text[found_span[1]:])
+            without_time = re.sub(r'\s+', ' ', without_time).strip(' ,.')
+            # Only drop the time words when something name-like remains;
+            # otherwise keep the raw text so clean_title can still ask again.
+            if clean_title(without_time):
+                answer_text = without_time
+                if not due_at and found_due:
+                    due_at = found_due
+
+        title = clean_title(answer_text)
+        if not title:
+            # "Yeah, that's it" / "yes" confirms the guessed name.
+            if suggested and clean_title(suggested) and self._is_title_confirm(raw):
+                title = clean_title(suggested)
+            else:
+                # Still nothing name-like ("it", "please") — ask once more.
+                return random.choice([
+                    "Hmm, I need a real name for it — what should I call it?",
+                    "Sorry, what should I call it?",
+                ])
         self._pending_title = None
-        intent = Intent(action='create', raw=text.strip().lower(),
-                        kind=pending.get('kind', 'task'), title=title,
-                        due_at=pending.get('due_at'), repeat=pending.get('repeat', 'none'))
-        return self._agents.match_agent._do_create(intent)
+        reminder = self.db.create(kind=kind, title=title,
+                                  due_at=due_at, repeat=repeat)
+        if reminder is None:
+            return (f"You're maxed out at {self.db.max_pending} reminders. "
+                    "Want me to clear one first?")
+        opener = random.choice([
+            "Got it",
+            "Done",
+            "Okay",
+            "You're all set",
+            "Consider it handled",
+        ])
+        if due_at:
+            when = _speakable_time(due_at)
+            response = f"{opener}! I've added that {kind}, '{title}', for {when}."
+        else:
+            response = f"{opener}! I've added that {kind}, '{title}'."
+        if repeat != "none":
+            response += f" It'll repeat {repeat}."
+            return response
+        # Timed reminders ask the one-time question next turn; the
+        # scheduler deletes one-time reminders after they fire.
+        if kind == 'reminder' and due_at:
+            self._pending_one_time = {'id': reminder.id, 'title': title,
+                                      'kind': kind}
+            response += " Is this a one-time reminder?"
+            return response
+        return response
     
     def _is_create_command(self, text: str) -> bool:
-        # A question about reminders ("when you add a reminder...?") is not
-        # an order to create one.
-        if text.rstrip().endswith('?'):
+        # Polite requests end with '?' ("can you remind me to call mom?") —
+        # those ARE orders. Only list-like inquiries ("remind me what my
+        # reminders are") and about-statements are excluded, via the guards
+        # below and start-anchored heads (so "when you add a reminder..."
+        # never matches).
+        # A listing question ("remind me what my reminders are") is not a
+        # create order even though it starts with "remind me".
+        if re.search(r'\b(what are my|what my|list my|show (my|me)|tell me (my|what)|what (do i|have i)|do i have)\b', text):
             return False
         core = _strip_lead(text)
         create_heads = [
@@ -161,7 +370,7 @@ JSON:"""
             r'add\b.*\btask\b',
             r'(create|make|new)\b.*\btask\b',
         ]
-        return any(re.match(p, core) for p in create_heads)
+        return any(re.match(p, core, flags=re.IGNORECASE) for p in create_heads)
 
     def _is_list_command(self, text: str) -> bool:
         # Normalize STT apostrophe loss: "whats" -> "what's".
@@ -179,20 +388,27 @@ JSON:"""
             r'\b(when is my|what time is my)\b',
             r'\bwhat\'s on my\b',
             r'\bwhat is on my\b',
+            # Access/see/check phrasings ("can you access my reminders?",
+            # "do you know my tasks?", "check my list", "read my reminders").
+            # These used to fall through to LLM chat, which hallucinates
+            # "I don't have access" — they must hit the DB handler.
+            r'\b(access|see|check|know|read|get|fetch|pull up|bring up|look at)\b.*\b(reminders?|tasks?|to-?dos?|list)\b',
+            r'\b(tell me|give me|show me|remind me what)\b.*\b(reminders?|tasks?|to-?dos?|list|have|got)\b',
+            r'\b(my|the)\b.*\b(reminders?|tasks?)\b.*\b(have|got|are|due)\b',
+            r'\b(reminders?|tasks?)\b.*\b(do i|have i|do you have|can you see)\b',
             # Due-date lookups: "what's due tomorrow?", "anything due friday?"
             # (anchored at a question word so "the bill is due..." stays chat).
-            r'^(what\'?s|whats|what is|what|which|show|list|do i|have i got|is there|anything)\b.*\bdue\b',
+            r'^(what\'?s|whats|what is|what|which|show|list|do i|have i got|is there|anything|can you|do you|tell me)\b.*\bdue\b',
         ]
         return any(re.search(p, norm) for p in list_patterns)
     
     def _is_update_delete_command(self, text: str) -> bool:
+        # Polite requests end with '?' ("can you delete my reminder?") and
+        # those ARE orders. Past-tense inquiries ("did you delete my
+        # reminder?") don't match any start-anchored pattern below, so no
+        # special '?' guard is needed — except bare verbs ("snooze it?"),
+        # which match the same as without '?'.
         stripped = text.strip()
-        # "Did you delete my reminder?" is a question, not an order — unless
-        # it starts with the command verb itself ("snooze it?").
-        if stripped.endswith('?'):
-            first = re.split(r'\s+', stripped, maxsplit=1)[0].lower().rstrip('?,.')
-            if first not in _BARE_COMMAND_VERBS:
-                return False
         core = _strip_lead(stripped)
         ud_patterns = [
             r'(delete|cancel|remove)\b.*\breminder\b',
@@ -205,20 +421,17 @@ JSON:"""
             r'(delete|cancel|remove)\b.*\btask\b',
             r'(move|change|rename|update)\b.*\btask\b',
             # Bare action verbs (no noun): "delete mom", "cancel that", "snooze it",
-            # "rename buy milk to oat milk". Move/change/update/mark need a
-            # target word so chat ("move on", "change the subject") stays chat.
-            r'(delete|cancel|remove|snooze|complete|finish|rename)\b',
-            r'(move|change|update|mark)\b.*\b(reminder|task|it|that|this|them)\b',
+            # "rename buy milk to oat milk", "reschedule dentist to Friday".
+            # Move/change/update/mark need a target word so chat ("move on",
+            # "change the subject") stays chat — except an explicit move to a
+            # new time ("move dentist to 4pm"), which is unambiguous.
+            r'(delete|cancel|remove|snooze|complete|finish|rename|reschedule|postpone)\b',
+            r'(move|change|update|mark|reschedule|postpone|push|shift|delay)\b.*\b(reminder|task|it|that|this|them)\b',
+            r'(move|change|update|reschedule|postpone|push|shift|delay)\b.*\bto\b.*(\d|am\b|pm\b|a\.m\.|p\.m\.|today|tomorrow|tonight|monday|tuesday|wednesday|thursday|friday|saturday|sunday|morning|afternoon|evening|night)\b',
             r'(mark|complete|finish|finished|completed)\b.*\bdone\b',
             r'(i |ive |i\'ve |just )?(finished|completed)\b',
         ]
-        return any(re.match(p, core) for p in ud_patterns)
-    
-    # --- Create handling (kept for compatibility; agents own the logic) ---
-
-    def _handle_create(self, text: str) -> str:
-        """Handle reminder/task creation via the agent pipeline."""
-        return self._agents.run(text)
+        return any(re.match(p, core, flags=re.IGNORECASE) for p in ud_patterns)
     
     def _parse_create_command(
         self, text: str, kind: str
@@ -226,10 +439,16 @@ JSON:"""
         """Parse create command to extract title, due_at, and repeat."""
         # Strip command head (longest first; word-boundary so
         # "remind me to" doesn't eat "remind me tomorrow...").
+        # Must cover every head _is_create_command accepts (make/new
+        # variants included) or leftovers like "make a" leak into the title.
         text = re.sub(
-            r'^(please\s+)?(remind me|set a reminder|add a reminder to|add a reminder|'
-            r'create a reminder|add a task to|add a task|add task|'
-            r'create a task|create task|task to)\b\s*',
+            r'^(please\s+)?(remind me(\s+to)?|set (a )?reminder|'
+            r'add (a )?reminder(\s+to)?|create a( new)? reminder|'
+            r'make a( new)? reminder|new reminder|'
+            r'create reminder|make reminder|'
+            r'add (a )?task(\s+to)?|add task|'
+            r'create a( new)? task|create task|create a new task|'
+            r'make a( new)? task|make task|new task|task to)\b\s*',
             '', text, flags=re.IGNORECASE,
         )
         # Strip leftover leading prepositions ("to call mom", "for 3pm ...").
@@ -338,18 +557,6 @@ JSON:"""
         
         return None
     
-    # --- List handling (kept for compatibility; agents own the logic) ---
-
-    def _handle_list(self, text: str) -> str:
-        """Handle listing reminders via the agent pipeline."""
-        return self._agents.run(text)
-    
-    # --- Update/Delete handling (kept for compatibility; agents own the logic) ---
-
-    def _handle_update_delete(self, text: str) -> str:
-        """Handle update/delete/complete via the agent pipeline."""
-        return self._agents.run(text)
-    
     def _shorten_request(self, text: str) -> Optional[Dict[str, Any]]:
         """Step A: Use LLM to extract action, target, and changes."""
         if not self.llm.is_available():
@@ -395,12 +602,12 @@ JSON:"""
         """Find reminders similar to target using keyword + sound-alike matching."""
         import difflib
         target_lower = target.lower()
-        target_words = set(target_lower.split())
+        target_words = set(re.findall(r"[a-z']+", target_lower))
         scored = []
-        
+
         for r in pending:
             title_lower = r.title.lower()
-            title_words = set(title_lower.split())
+            title_words = set(re.findall(r"[a-z']+", title_lower))
             overlap = len(target_words & title_words)
             # difflib ratio catches garbled / similar-sounding STT errors
             ratio = difflib.SequenceMatcher(None, target_lower, title_lower).ratio()
@@ -413,38 +620,61 @@ JSON:"""
     
     def _fallback_keyword_match(self, text: str) -> str:
         """Fallback to simple keyword matching when LLM unavailable."""
+        from desk_buddy.db.agents import is_pronoun_only_target
         pending = self.db.list_pending()
         if not pending:
             return "You don't have any pending reminders or tasks."
-        
+
+        # "clear finished" / "clean up completed" empties the done pile.
+        if re.search(r'\b(clear|clean\s*up)\b.*\b(finished|done|completed)\b', text.lower()):
+            count = self.db.clear_completed()
+            if count:
+                return random.choice([
+                    f"Done, I cleared {count} finished item{'s' if count != 1 else ''}.",
+                    f"Cleared {count} completed item{'s' if count != 1 else ''} off your list.",
+                ])
+            return "There's nothing finished to clear right now."
+
         # Determine action from keywords
         action = None
         if any(w in text for w in ['delete', 'cancel', 'remove']):
             action = 'delete'
         elif any(w in text for w in ['done', 'complete', 'finish', 'mark']):
             action = 'complete'
-        elif any(w in text for w in ['move', 'change', 'rename', 'update', 'snooze']):
+        elif any(w in text for w in ['move', 'change', 'rename', 'update', 'snooze', 'reschedule', 'postpone']):
             action = 'update'
-        
+
         if not action:
             return "Hmm, what do you mean by that?"
-        
-        # Find best match by keyword overlap
-        text_words = set(text.lower().split())
+
+        # Find best match by keyword overlap (punctuation-stripped so a
+        # trailing '?' in "delete my reminder about mom?" still matches).
+        text_words = set(re.findall(r"[a-z']+", text.lower()))
         best_match = None
         best_score = 0
-        
+
         for r in pending:
-            title_words = set(r.title.lower().split())
+            title_words = set(re.findall(r"[a-z']+", r.title.lower()))
             score = len(text_words & title_words)
             if score > best_score:
                 best_score = score
                 best_match = r
-        
+
         if best_match and best_score > 0:
             changes = fallback_update_changes(action, text)
             return self._apply_change(best_match, action, changes)
-        
+
+        # "that" / "it" / "my reminder" with exactly one pending item is
+        # unambiguous — act on it instead of giving up.
+        if len(pending) == 1:
+            remainder = re.sub(
+                r'\b(delete|cancel|cancels|remove|snooze|complete|finish|finished|mark|done|move|change|changes|rename|update|clear|reschedule|postpone|please|the|a|an|my|that|this|it|them|for|to)\b',
+                ' ', text.lower(),
+            )
+            if is_pronoun_only_target(remainder) or not re.findall(r"[a-z']+", remainder):
+                changes = fallback_update_changes(action, text)
+                return self._apply_change(pending[0], action, changes)
+
         return "I couldn't find that one. Want me to list your reminders?"
     
     def _apply_change(self, reminder: Reminder, action: str, changes: Dict[str, Any]) -> str:
@@ -458,6 +688,13 @@ JSON:"""
             ])
 
         elif action == 'complete':
+            # One-time reminders are deleted once done — no done pile buildup.
+            if getattr(reminder, 'one_time', 0):
+                self.db.delete(reminder.id)
+                return random.choice([
+                    f"Done, '{reminder.title}' is complete — and since it was one-time, I deleted it.",
+                    f"'{reminder.title}' — done and deleted, since it was one-time.",
+                ])
             updated = self.db.mark_done(reminder.id)
             if updated:
                 if updated.repeat != 'none' and updated.due_at:
@@ -471,6 +708,13 @@ JSON:"""
             return "Hmm, something went wrong there."
 
         elif action == 'update':
+            if not changes:
+                # E.g. bare "snooze it" with no duration and no LLM to infer
+                # one — don't pretend something happened.
+                return random.choice([
+                    "I need a bit more than that — move it to when, or rename it to what?",
+                    "What should I change it to — a new time or a new name?",
+                ])
             # Handle snooze
             if 'due_at' in changes and changes['due_at'] is not None:
                 # If it's a relative snooze, the LLM should have computed absolute time

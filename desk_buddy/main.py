@@ -9,10 +9,12 @@ from datetime import datetime
 from typing import Optional, Callable, Tuple
 from desk_buddy.audio.capture import AudioCapture
 from desk_buddy.stt.engine import STTEngine
-from desk_buddy.llm.engine import LLMEngine, get_llm
+from desk_buddy.llm.engine import get_llm
 from desk_buddy.tts.engine import TTSEngine
 from desk_buddy.db.reminders import get_db
-from desk_buddy.db.handler import ReminderHandler, get_reminder_handler
+from desk_buddy.db.handler import get_reminder_handler
+from desk_buddy.db.agents import NOT_A_COMMAND
+from desk_buddy.tools.websearch import get_search
 from desk_buddy.scheduler.reminder_scheduler import ReminderScheduler, get_scheduler, stop_scheduler
 from desk_buddy.utils.config import config
 from desk_buddy.utils.logging import state_logger, logger, setup_logging
@@ -58,11 +60,11 @@ class DeskBuddy:
         self.tts = TTSEngine()
         self.db = get_db()
         self.handler = get_reminder_handler()
+        self.search = get_search()
 
         self._running = False
         self._turn_lock = threading.Lock()
         self._pending_reminder_queue = queue.Queue()
-        self._current_turn_active = False
         self._ui_callback = ui_callback
         self._history: list[tuple[str, str]] = []
 
@@ -190,6 +192,22 @@ class DeskBuddy:
                     self._speak("Sorry, I didn't catch that.")
                     continue
 
+                # Naming / one-time answers are short ("gym", "yes") and often
+                # low-confidence — route them to the pending flow instead of
+                # bouncing them as garbled.
+                if (self.handler.has_pending_title() or self.handler.has_pending_one_time()) and text.strip():
+                    self._emit('input', text.strip())
+                    self._emit('thinking')
+                    state_logger.set_state('THINKING')
+                    t_think = time.monotonic()
+                    response = self._process_text(text.strip(), confidence)
+                    logger.info(f"Think+speak-prep took {time.monotonic() - t_think:.1f}s")
+                    if response:
+                        self._emit('output', response)
+                        self._speak(response)
+                    time.sleep(config.get('audio', 'cooldown_ms', 300) / 1000.0)
+                    continue
+
                 if confidence < 0.3 and len(text.strip().split()) <= 2:
                     self._emit('input', text.strip())
                     repaired = self._repair_garbled_text(text.strip(), confidence)
@@ -237,6 +255,26 @@ class DeskBuddy:
         if self._awaiting_clarification and self._clarification_context:
             return self._handle_clarification(cleaned)
 
+        # We asked "is this a one-time reminder?" — this turn answers that.
+        if self.handler.has_pending_one_time():
+            if self.handler.is_title_cancel(cleaned):
+                return self.handler.cancel_pending_one_time()
+            if self._is_reminder_command(cleaned):
+                # New command instead of yes/no — keep the reminder as-is
+                # (one_time=0) and handle the new command.
+                self.handler.clear_pending_one_time()
+            else:
+                intent = self._classify_intent(cleaned, confidence)
+                if intent == 'question':
+                    # Answer it, keep waiting for the yes/no.
+                    return self._chat_with_llm(cleaned, intent)
+                response = self.handler.answer_one_time(cleaned)
+                # Unclear answer ("maybe"?) asks again — stay in this state.
+                if self.handler.has_pending_one_time():
+                    return response
+                self._remember(cleaned, response)
+                return response
+
         # We asked the user to name a reminder — this turn answers that.
         if self.handler.has_pending_title():
             if self.handler.is_title_cancel(cleaned):
@@ -246,11 +284,12 @@ class DeskBuddy:
                 self.handler.clear_pending_title()
             else:
                 intent = self._classify_intent(cleaned, confidence)
-                if intent == 'nonsense':
-                    return confused_response()
                 if intent == 'question':
                     # Answer it, keep waiting for the name.
                     return self._chat_with_llm(cleaned, intent)
+                # Anything else is the name — even short / low-confidence
+                # answers ("gym", "eggs"). provide_title() filters trailing
+                # chatter and asks again itself when there's no real name.
                 response = self.handler.provide_title(cleaned)
                 self._remember(cleaned, response)
                 return response
@@ -272,10 +311,113 @@ class DeskBuddy:
                 return self._process_text(repaired, confidence)
             return confused_response()
 
+        # Conversation or general question — but anything mentioning
+        # reminders/tasks/due goes to the DB handler FIRST. Otherwise the
+        # chat LLM hallucinates "I don't have access to your reminders".
+        if re.search(r'\b(remind|reminder|task|todo|to-do|due)\b', cleaned, re.IGNORECASE):
+            try:
+                handler_response = self.handler.handle_command(cleaned)
+            except Exception:
+                handler_response = NOT_A_COMMAND
+            if handler_response != NOT_A_COMMAND:
+                self._remember(cleaned, handler_response)
+                return handler_response
+            # Unknown reminder phrasing ("that task was hard") falls through
+            # to normal chat below.
+
+        # Conversation or general question — but web searches go to SearXNG
+        # FIRST so the chat LLM never has to invent fresh facts.
+        if self._is_search_command(cleaned):
+            response = self._search_and_answer(cleaned)
+            self._remember(cleaned, response)
+            return response
+
         # conversation or general question
         response = self._chat_with_llm(cleaned, intent)
         self._remember(cleaned, response)
         return response
+
+    # --- Web search (local SearXNG) -------------------------------------
+
+    # One combined pattern (longest alternatives first) so detection and
+    # extraction each cost a single regex pass. Reminder lookups are
+    # excluded in _is_search_command, so "search my reminders" still hits
+    # the DB.
+    _SEARCH_TRIGGER_RE = re.compile(
+        r'\bsearch the (?:web|internet) for\b'
+        r'|\bsearch online for\b'
+        r'|\bweb search for\b'
+        r'|\bcheck (?:the (?:web|internet)|online)(?: for)?\b'
+        r'|\blook (?:on the (?:web|internet)|online)\b'
+        r'|\bfind (?:out|online|on the (?:web|internet))\b'
+        r'|\bwhat does the (?:web|internet) say about\b'
+        r'|\bsearch for\b'
+        r'|\blook (?:it|that|this|them) up\b'
+        r'|\blook\s*up\b'
+        r'|\bweb search\b'
+        r'|\bgoogle\b'
+        r'|\bsearch\b',
+        flags=re.IGNORECASE,
+    )
+
+    def _is_search_command(self, text: str) -> bool:
+        """Whether the user explicitly asked for a web search."""
+        lowered = text.lower()
+        # Reminder lookups ("search my reminders") belong to the DB handler.
+        if re.search(r'\b(remind|reminders?|tasks?|todo|to-?dos?)\b', lowered):
+            return False
+        # Cheap substring precheck before the full pattern.
+        if not any(w in lowered for w in ('search', 'look', 'google', 'find', 'check', 'say about')):
+            return False
+        return self._SEARCH_TRIGGER_RE.search(lowered) is not None
+
+    def _extract_search_query(self, text: str) -> str:
+        """Strip politeness + trigger phrase, leaving just the query."""
+        query = text.strip()
+        query = re.sub(
+            r'^(please\s+|hey[\s,;:]+|desk buddy[\s,;:]+|can you\s+|could you\s+|will you\s+|would you\s+)+',
+            '', query, flags=re.IGNORECASE,
+        )
+        query = self._SEARCH_TRIGGER_RE.sub(' ', query)
+        query = re.sub(r'^(do|run|perform)\s+a\s+', '', query, flags=re.IGNORECASE)
+        return re.sub(r'\s+', ' ', query).strip(' ?.,!')
+
+    def _search_and_answer(self, text: str) -> str:
+        """Run the query through SearXNG and speak a short answer."""
+        query = self._extract_search_query(text)
+        if not query:
+            return "What should I search for?"
+        try:
+            results = self.search.search(query)
+        except Exception:
+            results = None
+        if not results:
+            return "Sorry, I couldn't reach the search engine just now."
+        if self.llm.is_available():
+            # Top 2 only: fewer prefill tokens = much faster on Pi CPU, and
+            # plenty for a 1-3 sentence spoken answer.
+            lines = []
+            for i, r in enumerate(results[:2], 1):
+                snippet = (r.get('snippet') or '')[:200]
+                lines.append(f"{i}. {r.get('title', '')}: {snippet}")
+            prompt = (
+                "Answer the user's question in 1-3 short spoken sentences "
+                "using only these web results. No markdown, lists, or URLs.\n"
+                f"Question: {query}\nResults:\n" + "\n".join(lines)
+            )
+            self._emit('sending_llm')
+            try:
+                answer = self.llm.generate(
+                    [{"role": "user", "content": prompt}], max_new_tokens=60)
+            except Exception:
+                answer = None
+            if answer:
+                return answer.strip()
+        top = results[0]
+        snippet = (top.get('snippet') or '')[:220]
+        if top.get('title') and snippet:
+            return f"{top['title']}: {snippet}"
+        return top.get('title') or top.get('snippet') or "I found nothing useful."
 
     def _classify_intent(self, text: str, confidence: float = 1.0) -> str:
         """Classify input as reminder_task, conversation, question, or nonsense."""
@@ -310,12 +452,18 @@ class DeskBuddy:
         return 'conversation'
 
     def _repair_garbled_text(self, text: str, confidence: float = 1.0) -> Optional[str]:
-        """Try similar-sounding words / LLM repair for garbled STT output."""
+        """Fast sound-alike repair for garbled STT output (no LLM call).
+
+        The old step 2 fired a full LLM JSON round-trip (~5-20s on Pi CPU) on
+        every low-confidence / nonsense turn. Removed: the difflib match below
+        against known phrases + pending titles is instant and covers the same
+        cases without blocking the voice loop.
+        """
         lowered = text.strip().lower()
         if not lowered:
             return None
 
-        # 1) Plain-code sound-alike match against known phrases + pending titles.
+        # Plain-code sound-alike match against known phrases + pending titles.
         candidates = list(_KNOWN_COMMAND_PHRASES)
         try:
             for item in self.db.list_pending():
@@ -332,31 +480,6 @@ class DeskBuddy:
                 best = cand
         if best and best_ratio >= 0.72 and best != lowered:
             return best
-
-        # 2) LLM repair for similar-sounding intent (single fast call, with UI feedback).
-        if not self.llm.is_available():
-            return None
-        self._emit('sending_llm')
-        pending_titles = []
-        try:
-            pending_titles = [r.title for r in self.db.list_pending()][:20]
-        except Exception:
-            pass
-        prompt = (
-            "The speech-to-text transcript may be garbled. "
-            "Rewrite what the user most likely said using similar-sounding words. "
-            "Return ONLY JSON: {\"cleaned\": \"...\", \"confident\": true/false}. "
-            f"Transcript: {text!r} (confidence {confidence:.2f}). "
-            f"Known reminders/tasks: {pending_titles}."
-        )
-        try:
-            result = self.llm.generate_json(prompt)
-        except Exception:
-            result = None
-        if isinstance(result, dict):
-            cleaned = str(result.get('cleaned', '')).strip()
-            if cleaned and result.get('confident') is True:
-                return cleaned
         return None
 
     def _remember(self, user_text: str, assistant_text: str) -> None:
@@ -392,15 +515,17 @@ class DeskBuddy:
             'any reminders', 'any tasks',
             "what's due", 'whats due', 'what is due', 'due tomorrow',
             'due today', 'due tonight',
+            'access my', 'see my reminders', 'check my', 'know my',
+            'read my', 'tell me my', 'show me my',
         )
         if any(s in lowered for s in strict):
             return True
         if 'reminder' in lowered and any(
-            w in lowered for w in ('delete', 'cancel', 'remove', 'move', 'change', 'rename', 'update', 'done', 'complete', 'finish', 'mark')
+            w in lowered for w in ('delete', 'cancel', 'remove', 'move', 'change', 'rename', 'update', 'done', 'complete', 'finish', 'mark', 'snooze', 'reschedule', 'postpone')
         ):
             return True
         if 'task' in lowered and any(
-            w in lowered for w in ('delete', 'cancel', 'remove', 'done', 'complete', 'finish', 'mark')
+            w in lowered for w in ('delete', 'cancel', 'remove', 'done', 'complete', 'finish', 'mark', 'snooze', 'reschedule', 'postpone')
         ):
             return True
         return False
@@ -413,24 +538,27 @@ class DeskBuddy:
         self._emit('sending_llm')
         now = datetime.now().strftime("%A, %B %d, %Y at %I:%M %p")
 
-        # Get pending reminders and tasks
+        # Get pending reminders and tasks (capped: full 20-item dump on every
+        # turn bloats the prompt and slows prefill on Pi CPU).
         try:
             pending = self.db.list_pending()
         except Exception:
             pending = []
         if pending:
             task_lines = []
-            for r in pending:
+            for r in pending[:10]:
                 line = f"- {r.title} ({r.kind})"
                 if r.due_at:
                     line += f" due {r.due_at}"
                 task_lines.append(line)
+            if len(pending) > 10:
+                task_lines.append(f"(+{len(pending) - 10} more)")
             task_list = "\n".join(task_lines)
         else:
             task_list = "(none)"
 
         if self._history:
-            history = "\n".join(f"User: {u}\nDesk Buddy: {a}" for u, a in self._history[-4:])
+            history = "\n".join(f"User: {u}\nDesk Buddy: {a}" for u, a in self._history[-2:])
         else:
             history = "(none)"
 
@@ -451,6 +579,9 @@ class DeskBuddy:
             "numbers conversationally ('half past three', not '15:30'). If you don't "
             "know, say so honestly and briefly, maybe with a light joke. "
             "You can also handle reminders and tasks (up to 20). "
+            "You CAN see the user's reminders and tasks — they are listed as "
+            "Tasks below. Never claim you lack access, can't see them, or "
+            "can't retrieve them; answer from that list. "
             f"Now: {now}. Tasks: {task_list} History: {history} Type: {intent}."
         )
 

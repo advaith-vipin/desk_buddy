@@ -56,7 +56,9 @@ def _strip_lead(text: str) -> str:
 _BARE_COMMAND_VERBS = (
     'delete', 'cancel', 'remove', 'snooze', 'complete', 'finish',
     'mark', 'move', 'change', 'rename', 'update', 'clear',
-    'reschedule', 'postpone',
+    'reschedule', 'postpone', 'scratch', 'prepone', 'defer',
+    'retitle', 'relabel', 'drop', 'discard', 'erase',
+    'tick', 'check', 'cross',
 )
 
 
@@ -277,6 +279,12 @@ def fallback_update_changes(action: Optional[str], raw: str) -> Dict:
     m = re.search(r'\bin\s+(\d+)\s*(minutes?|hours?|days?)\b', raw)
     if m:
         return {'due_at': _shift_amount(int(m.group(1)), m.group(2))}
+    # "push it back an hour" / "bring it forward half an hour" — no digit.
+    sign = -1 if re.search(r'\b(forward|prepone|earlier|advance)\b', raw.lower()) else 1
+    if re.search(r'\bhalf\s+an?\s*hour\b', raw.lower()):
+        return {'due_at': _shift_amount(sign * 30, 'minutes')}
+    if re.search(r'\ban?\s+hour\b', raw.lower()):
+        return {'due_at': _shift_amount(sign * 60, 'minutes')}
     return {}
 
 
@@ -483,7 +491,9 @@ def _truncate_trailing_chatter(text: str) -> str:
 # If the whole title is one of these, there is no name at all.
 _TITLE_NOISE_NOUNS = {
     'reminder', 'reminders', 'task', 'tasks', 'todo', 'todos',
-    'to-do', 'note', 'notes', 'memo', 'alert',
+    'to-do', 'note', 'notes', 'memo', 'memos', 'chore', 'chores',
+    'errand', 'errands', 'alert', 'alerts', 'notification',
+    'notifications', 'ping',
 }
 
 # A title that is only this carries no information — ask for a real name.
@@ -578,7 +588,7 @@ class IntentAgent:
         h = self._handler
         if h._is_create_command(text):
             core = _strip_lead(text)
-            kind = "reminder" if re.search(r"\b(remind|reminder)\b", core) else "task"
+            kind = "reminder" if re.search(r"\b(remind|reminder|notify|alert|ping|nudge|memo|remember|forget)\b", core) else "task"
             title, due_at, repeat = h._parse_create_command(core, kind)
             # Drop words that are never part of a name ("please", "task",
             # "thanks"). Empty means: no name was given — Agent 2 will ask.

@@ -292,7 +292,8 @@ JSON:"""
             m = re.search(pattern, answer_text, re.IGNORECASE)
             if m:
                 try:
-                    found_due = self._parse_time_expression(m.group(1), ptype)
+                    found_due = self._parse_time_expression(
+                        m.group(0) if ptype == 'datetime' else m.group(1), ptype)
                 except Exception:
                     found_due = None
                 found_span = (m.start(), m.end())
@@ -358,15 +359,24 @@ JSON:"""
         # create order even though it starts with "remind me".
         if re.search(r'\b(what are my|what my|list my|show (my|me)|tell me (my|what)|what (do i|have i)|do i have)\b', text):
             return False
+        # "remind me again in 10 minutes" is a snooze, not a create.
+        if re.search(r'\bremind me (later|again)\b.*\b(in|for|\d|minute|hour|day)\b', text):
+            return False
         core = _strip_lead(text)
         create_heads = [
             r'(remind me to|add a reminder to|create a reminder)\b',
             r'(add a task to|create a task|task to)\b',
             r'(set a reminder)\b',
             r'remind me\b',
-            r'set\b.*\breminder\b',
+            r'(notify me|alert me|ping me|nudge me)\b',
+            r'(don\'t|dont|do not) forget to\b',
+            r'remember to\b',
+            r'(note to self|set an alert)\b',
+            r'set\b.*\b(reminder|alert|notification)\b',
             r'add\b.*\breminder\b',
+            r'add\b.*\b(memo|note|chore|errand|notification)\b',
             r'(create|make|new)\b.*\breminder\b',
+            r'(create|make|new)\b.*\b(memo|note|chore|errand|todo|to-?do)\b',
             r'add\b.*\btask\b',
             r'(create|make|new)\b.*\btask\b',
         ]
@@ -382,9 +392,12 @@ JSON:"""
             r'\b(when is my|what time is my)\b.*\breminder\b',
             r'\b(any reminders|any tasks)\b',
             # Broader natural phrasings (require reminder/task/list noun).
-            r'\b(show|list|display)\b.*\b(reminders?|tasks?|to-?dos?|list)\b',
+            r'\b(show|list|display|recap|review)\b.*\b(reminders?|tasks?|to-?dos?|list|agenda)\b',
             r'\bwhat\b.*\b(reminders?|tasks?|to-?dos?)\b',
             r'\b(do i have|have i got|any)\b.*\b(reminders?|tasks?|to-?dos?)\b',
+            r'\b(rundown|recap|overview)\b.*\b(my|the)\b.*\b(day|list|tasks?|reminders?|agenda|schedule)\b',
+            r'\bwhat\b.*\bmy\b.*\b(agenda|schedule|plans?)\b',
+            r'\bmy\b.*\b(agenda)\b',            r'\boverdue\b',
             r'\b(when is my|what time is my)\b',
             r'\bwhat\'s on my\b',
             r'\bwhat is on my\b',
@@ -412,31 +425,42 @@ JSON:"""
         core = _strip_lead(stripped)
         ud_patterns = [
             r'(delete|cancel|remove)\b.*\breminder\b',
-            r'(move|change|rename|update)\b.*\breminder\b',
+            r'(move|change|rename|update|retitle|relabel|defer|prepone)\b.*\breminder\b',
+            r'(drop|discard|erase|scratch|forget)\b.*\breminder\b',
             r'(mark.*done|complete|finish)\b.*\b(reminder|task)\b',
+            r'(tick|check|cross)\b.*\boff\b.*\b(reminder|task)\b',
+            r'(wrap(ped)?\s+up|knock(ed)?\s+(out|off))\b.*\b(reminder|task)\b',
             r'mark\s+.+\s+as\s+done',  # "mark buy milk as done"
             r'snooze\b',
+            r'remind me (later|again)\b',
+            r'hold off\b',
             r'(clear|clean up)\b.*\b(finished|done|completed)\b',
             # Same verbs with explicit task noun.
             r'(delete|cancel|remove)\b.*\btask\b',
-            r'(move|change|rename|update)\b.*\btask\b',
+            r'(move|change|rename|update|retitle|relabel|defer|prepone)\b.*\btask\b',
+            r'(drop|discard|erase|scratch|forget)\b.*\btask\b',
             # Bare action verbs (no noun): "delete mom", "cancel that", "snooze it",
             # "rename buy milk to oat milk", "reschedule dentist to Friday".
             # Move/change/update/mark need a target word so chat ("move on",
             # "change the subject") stays chat — except an explicit move to a
             # new time ("move dentist to 4pm"), which is unambiguous.
-            r'(delete|cancel|remove|snooze|complete|finish|rename|reschedule|postpone)\b',
-            r'(move|change|update|mark|reschedule|postpone|push|shift|delay)\b.*\b(reminder|task|it|that|this|them)\b',
+            r'(delete|cancel|remove|snooze|complete|finish|rename|reschedule|postpone|scratch|prepone|defer|retitle)\b',
+            r'(tick|check|cross)\b.*\boff\b',
+            r'(wrap(ped)?\s+up)\b',
+            r'(move|change|update|mark|reschedule|postpone|push|shift|delay|drop|discard|erase)\b.*\b(reminder|task|it|that|this|them)\b',
             r'(move|change|update|reschedule|postpone|push|shift|delay)\b.*\bto\b.*(\d|am\b|pm\b|a\.m\.|p\.m\.|today|tomorrow|tonight|monday|tuesday|wednesday|thursday|friday|saturday|sunday|morning|afternoon|evening|night)\b',
             # Name/date updates without a noun: "change call mom to call dad",
             # "rename X to Y", "update the name/date of X". The "to" (or
             # name/date word) makes these unambiguous — bare "change the
             # subject" / "move on" still stays chat.
-            r'(rename|change|update)\b.*\bto\b',
-            r'(rename|change|update)\b.*\b(name|title)\b',
-            r'(move|reschedule|postpone|push|shift|delay)\b.*\b(date|time|due)\b',
-            r'(reschedule|postpone|push|shift|delay)\b.*\bto\b',
+            r'(rename|change|update|retitle|relabel)\b.*\bto\b',
+            r'(rename|change|update|retitle)\b.*\b(name|title)\b',
+            r'(move|reschedule|postpone|push|shift|delay|defer|prepone)\b.*\b(date|time|due)\b',
+            r'(reschedule|postpone|push|shift|delay|defer|prepone)\b.*\bto\b',
+            r'push\b.*\bback\b',
+            r'bring\b.*\bforward\b',
             r'(mark|complete|finish|finished|completed)\b.*\bdone\b',
+            r'.*\boff my list\b',
             r'(i |ive |i\'ve |just )?(finished|completed)\b',
         ]
         return any(re.match(p, core, flags=re.IGNORECASE) for p in ud_patterns)
@@ -450,12 +474,17 @@ JSON:"""
         # Must cover every head _is_create_command accepts (make/new
         # variants included) or leftovers like "make a" leak into the title.
         text = re.sub(
-            r'^(please\s+)?(remind me(\s+to)?|set (a )?reminder|'
-            r'add (a )?reminder(\s+to)?|create a( new)? reminder|'
-            r'make a( new)? reminder|new reminder|'
-            r'create reminder|make reminder|'
-            r'add (a )?task(\s+to)?|add task|'
-            r'create a( new)? task|create task|create a new task|'
+            r"^(please\s+)?((remind|notify|alert|ping|nudge) me(\s+to)?|"
+            r"(don't|dont|do not) forget(\s+to)?|remember to|"
+            r"note to self|set an alert|set (a )?reminder|"
+            r'add (a )?(reminder|memo|note|chore|errand|notification)(\s+to)?|'
+            r'create a( new)? (reminder|task|memo|note|chore|errand)|'
+            r'make a( new)? (reminder|task|memo|note|chore|errand)|'
+            r'new (reminder|task|memo|note|chore|errand)|'
+            r'create (reminder|task|memo|note|chore|errand)|'
+            r'make (reminder|task|memo|note|chore|errand)|'
+            r'add (a )?(task|todo|to-do)(\s+to)?|add task|'
+            r'create a new task|'
             r'make a( new)? task|make task|new task|task to)\b\s*',
             '', text, flags=re.IGNORECASE,
         )
@@ -482,13 +511,15 @@ JSON:"""
         due_at = None
         title = text.strip()
         
-        # Try to extract time expressions
+        # Try to extract time expressions (day-anchored first so
+        # "tomorrow at 9am" doesn't match bare "at 9am" and leak
+        # "tomorrow" into the title).
         time_patterns = [
+            (r'\b(tomorrow|today)\s+at\s+(\d{1,2}\s*(?:am|pm|a\.m\.|p\.m\.))', 'datetime'),
             (r'\bat\s+(\d{1,2}\s*(?:am|pm|a\.m\.|p\.m\.))', 'time'),
             (r'\bat\s+(\d{1,2}:\d{2}\s*(?:am|pm|a\.m\.|p\.m\.|))', 'time'),
             (r'\bat\s+(\d{1,2}:\d{2})', 'time'),
             (r'\b(\d{1,2}\s*(?:am|pm))\b', 'time'),
-            (r'\b(tomorrow|today)\s+at\s+(\d{1,2}\s*(?:am|pm|a\.m\.|p\.m\.))', 'datetime'),
             (r'\b(tomorrow|today)\b', 'day'),
             (r'\b(next\s+\w+day)\b', 'day'),  # next monday, etc.
             (r'\b(in\s+\d+\s+(?:minutes?|hours?|days?))\b', 'relative'),
@@ -497,7 +528,9 @@ JSON:"""
         for pattern, ptype in time_patterns:
             match = re.search(pattern, text, re.IGNORECASE)
             if match:
-                time_str = match.group(1)
+                # Datetime patterns carry the day in group 1 and the clock
+                # in group 2 — the whole match is the time expression.
+                time_str = match.group(0) if ptype == 'datetime' else match.group(1)
                 # Remove the time expression from title
                 title = text[:match.start()] + text[match.end():]
                 title = re.sub(r'\s+', ' ', title).strip(' ,.')
@@ -532,11 +565,16 @@ JSON:"""
                 return due.isoformat()
             
             elif ptype == 'datetime':
-                # "tomorrow at 3pm" format - handled by dateutil
-                parsed = date_parser.parse(expr, fuzzy=True)
-                if parsed <= now:
-                    parsed += relativedelta(days=1)
-                return parsed.isoformat()
+                # "tomorrow at 3pm": dateutil ignores the day word, so pin
+                # the date ourselves and take only the clock from dateutil.
+                parsed_time = date_parser.parse(expr, fuzzy=True).time()
+                base = now.date()
+                if 'tomorrow' in expr:
+                    base = base.fromordinal(base.toordinal() + 1)
+                due = datetime.combine(base, parsed_time)
+                if due <= now:
+                    due += relativedelta(days=1)
+                return due.isoformat()
             
             elif ptype == 'day':
                 if 'tomorrow' in expr:
@@ -643,30 +681,33 @@ JSON:"""
                 ])
             return "There's nothing finished to clear right now."
 
+        # "don't forget the dentist reminder" means KEEP it, not delete it —
+        # hand it to chat instead of the delete path below.
+        if re.search(r"don'?t forget|dont forget|do not forget", text.lower()):
+            return NOT_A_COMMAND
+
         # Determine action from keywords
         action = None
-        if any(w in text for w in ['delete', 'cancel', 'remove']):
+        if any(w in text for w in ['delete', 'cancel', 'remove', 'drop', 'discard', 'erase', 'scratch', 'forget']):
             action = 'delete'
-        elif any(w in text for w in ['done', 'complete', 'finish', 'mark']):
+        elif any(w in text for w in ['done', 'complete', 'finish', 'mark', 'tick', 'check', 'wrap', 'knock', 'cross']):
             action = 'complete'
-        elif any(w in text for w in ['move', 'change', 'rename', 'update', 'snooze', 'reschedule', 'postpone', 'push', 'shift', 'delay']):
+        elif any(w in text for w in ['move', 'change', 'rename', 'update', 'snooze', 'reschedule', 'postpone', 'push', 'bring', 'shift', 'delay', 'retitle', 'relabel', 'defer', 'prepone', 'later', 'again', 'hold']):
             action = 'update'
+        # "take that off my list" deletes; "tick it off (my list)" completes.
+        if re.search(r'\boff my list\b', text.lower()):
+            if any(w in text for w in ['tick', 'check', 'cross']):
+                action = 'complete'
+            else:
+                action = 'delete'
 
         if not action:
             return "Hmm, what do you mean by that?"
 
-        # Time-based identity first ("my 3pm reminder", "tomorrow's task"):
-        # exact and instant, and it ignores the new name/date after "to".
-        status, found = resolve_by_time(text, pending)
-        if status == 'unique':
-            changes = fallback_update_changes(action, text)
-            return self._apply_change(found, action, changes)
-        if status == 'clarify':
-            options = " or ".join(f"'{m.title}'" for m in found[:3])
-            return f"Do you mean {options}?"
-
         # For "change X to Y" / "move X to <date>", match on the OLD part
         # (before "to") so the new name doesn't vote for the wrong item.
+        # Title words win over time words: "defer buy milk to tomorrow"
+        # names buy milk even though another item is due tomorrow.
         match_text = text
         if action == 'update':
             parts = re.split(r'\bto\b', text, maxsplit=1)
@@ -687,35 +728,52 @@ JSON:"""
 
         if best_match and best_score > 0:
             # Genuinely ambiguous ("call" matches "call mom" + "call dad")?
-            # Ask instead of guessing wrong.
+            # A time reference can still break the tie ("move dentist to
+            # Friday" with two dentists) — otherwise ask.
             rivals = [r for r in pending if r.id != best_match.id
                       and len(text_words & set(re.findall(r"[a-z']+", r.title.lower()))) >= best_score
                       and best_score > 0]
             if rivals:
+                tstatus, tfound = resolve_by_time(text, [best_match] + rivals)
+                if tstatus == 'unique':
+                    changes = fallback_update_changes(action, text)
+                    return self._apply_change(tfound, action, changes)
                 options = " or ".join(f"'{m.title}'" for m in [best_match] + rivals[:2])
                 return f"Do you mean {options}?"
             changes = fallback_update_changes(action, text)
             return self._apply_change(best_match, action, changes)
 
+        # No title overlap — time-based identity ("my 3pm reminder",
+        # "tomorrow's task"): exact and instant.
+        status, found = resolve_by_time(text, pending)
+        if status == 'unique':
+            changes = fallback_update_changes(action, text)
+            return self._apply_change(found, action, changes)
+        if status == 'clarify':
+            options = " or ".join(f"'{m.title}'" for m in found[:3])
+            return f"Do you mean {options}?"
+
         # "that" / "it" / "my reminder" with exactly one pending item is
         # unambiguous — act on it instead of giving up.
         remainder = re.sub(
-            r'\b(delete|cancel|cancels|remove|snooze|complete|finish|finished|mark|done|move|change|changes|rename|update|clear|reschedule|postpone|push|shift|delay|please|the|a|an|my|that|this|it|them|for|to)\b',
+            r'\b(delete|cancel|cancels|remove|snooze|complete|finish|finished|mark|done|move|change|changes|rename|update|clear|reschedule|postpone|push|bring|shift|delay|retitle|relabel|defer|prepone|scratch|drop|drops|discard|erase|forget|tick|ticks|check|cross|wrap|knock|take|takes|get|gets|put|later|again|hold|remind|reminds|me|in|an|off|back|forward|pushes|list|lists|please|the|a|an|my|that|this|it|them|for|to|by)\b',
             ' ', text.lower(),
         )
-        # A bare duration ("snooze it for 10 minutes") leaves "10 minutes"
-        # behind — strip it so pronoun targets still count as pronoun-only.
-        remainder = re.sub(r'\b\d+\s*(minutes?|hours?|days?)\b', ' ', remainder)
+        # A bare duration ("snooze it for 10 minutes", "remind me later in
+        # an hour") leaves "10 minutes" / "an hour" behind — strip it so
+        # pronoun targets still count as pronoun-only.
+        remainder = re.sub(r'\b\d+\s*(minutes?|hours?|days?|moments?)\b', ' ', remainder)
+        remainder = re.sub(r'\b(?:an?\s+)?(minutes?|hours?|days?|moments?)\b', ' ', remainder)
         remainder = re.sub(r'\b\d{1,2}(?::\d{2})?\s*(am|pm|a\.m\.|p\.m\.)\b', ' ', remainder)
         if is_pronoun_only_target(remainder) or not re.findall(r"[a-z']+", remainder):
             if len(pending) == 1:
                 changes = fallback_update_changes(action, text)
                 return self._apply_change(pending[0], action, changes)
-            # Pronoun with several items ("snooze it for 10 minutes") is
-            # ambiguous between items, not chit-chat — ask which one.
-            if re.search(r'\b(it|that|this|them|my|the)\b', text.lower()):
-                options = " or ".join(f"'{m.title}'" for m in pending[:3])
-                return f"Which one do you mean — {options}?"
+            # No identifying words ("snooze it for 10 minutes", "remind me
+            # again in 10 minutes") with several items — ask which one
+            # instead of guessing or dead-ending.
+            options = " or ".join(f"'{m.title}'" for m in pending[:3])
+            return f"Which one do you mean — {options}?"
 
         # Broad "change X to Y" with no title overlap and no reminder/task
         # noun is probably chit-chat ("change the subject") — let main.py

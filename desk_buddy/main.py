@@ -507,6 +507,11 @@ class DeskBuddy:
         strict = (
             'remind me', 'add a reminder', 'create a reminder', 'set a reminder',
             'add a task', 'create a task', 'add task', 'new task', 'new reminder',
+            'notify me', 'alert me', 'ping me', 'nudge me',
+            'dont forget', "don't forget", 'remember to', 'note to self',
+            'set an alert', 'add a memo', 'add a note', 'my agenda', 'my schedule',
+            'overdue', 'recap', 'rundown', 'scratch that', 'retitle', 'prepone',
+            'tick it off', 'off my list', 'hold off', 'push back', 'bring forward',
             'what are my reminders', "what's on my list", 'whats on my list',
             'what is on my list', 'show my list',
             'when is my', 'what time is my',
@@ -521,16 +526,16 @@ class DeskBuddy:
         if any(s in lowered for s in strict):
             return True
         if 'reminder' in lowered and any(
-            w in lowered for w in ('delete', 'cancel', 'remove', 'move', 'change', 'rename', 'update', 'done', 'complete', 'finish', 'mark', 'snooze', 'reschedule', 'postpone')
+            w in lowered for w in ('delete', 'cancel', 'remove', 'move', 'change', 'rename', 'update', 'done', 'complete', 'finish', 'mark', 'snooze', 'reschedule', 'postpone', 'retitle', 'relabel', 'defer', 'prepone', 'drop', 'discard', 'erase', 'scratch', 'forget', 'tick', 'check', 'cross', 'wrap', 'knock', 'push', 'shift', 'delay')
         ):
             return True
         if 'task' in lowered and any(
-            w in lowered for w in ('delete', 'cancel', 'remove', 'done', 'complete', 'finish', 'mark', 'snooze', 'reschedule', 'postpone', 'rename', 'change', 'update', 'move')
+            w in lowered for w in ('delete', 'cancel', 'remove', 'done', 'complete', 'finish', 'mark', 'snooze', 'reschedule', 'postpone', 'rename', 'change', 'update', 'move', 'retitle', 'relabel', 'defer', 'prepone', 'drop', 'discard', 'erase', 'scratch', 'forget', 'tick', 'check', 'cross', 'wrap', 'knock', 'push', 'shift', 'delay')
         ):
             return True
         # Unambiguous update verbs even without a noun: "rename X to Y",
         # "reschedule X to Friday", "change X to Y".
-        if re.search(r'\b(rename|reschedule|postpone)\b', lowered):
+        if re.search(r'\b(rename|reschedule|postpone|scratch|prepone|defer|retitle|tick)\b', lowered):
             return True
         if re.search(r'\b(change|update|move)\b.*\bto\b', lowered):
             return True

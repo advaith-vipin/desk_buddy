@@ -12,8 +12,11 @@ from desk_buddy.db.agents import (
     ReminderOrchestrator,
     NOT_A_COMMAND,
     _WEEKDAYS,
+    _fallback_due,
     _strip_lead,
+    _strip_time_expression,
     fallback_update_changes,
+    infer_update_from_leftover,
 )
 
 
@@ -83,6 +86,12 @@ JSON:"""
         self._pending_title: Optional[Dict[str, Any]] = None
         # Reminder waiting for a one-time yes/no answer (see provide_title).
         self._pending_one_time: Optional[Dict[str, Any]] = None
+        # Ambiguous update/delete waiting on a "which one?" pick.
+        self._pending_clarify: Optional[Dict[str, Any]] = None
+        # Update with a named item but no new value yet ("move dentist
+        # appointment" -> "move it to when?"). The answer lands via
+        # answer_update_value.
+        self._pending_update_value: Optional[Dict[str, Any]] = None
         # Multi-agent pipeline. The agents hold this handler and read
         # .db / .llm lazily per call, so test doubles still work.
         self._agents = ReminderOrchestrator(self)
@@ -258,6 +267,188 @@ JSON:"""
                 f"Got it, '{title}' will stay on your list.",
             ])
         return "Just to confirm — is it a one-time reminder? Say yes or no."
+
+    def has_pending_clarify(self) -> bool:
+        """Whether we asked 'which one?' and wait for the pick."""
+        return self._pending_clarify is not None
+
+    def clear_pending_clarify(self) -> None:
+        """Drop the clarification question (user moved on)."""
+        self._pending_clarify = None
+
+    def cancel_pending_clarify(self) -> str:
+        """Abort the clarification question."""
+        self._pending_clarify = None
+        return "Okay, forget it."
+
+    def ask_clarify(self, candidates: List[Reminder], mod_action: str,
+                    changes: Dict[str, Any]) -> str:
+        """Store ambiguous options and ask which one is meant.
+
+        The next turn's answer goes to :meth:`answer_clarify`, so "delete
+        call" -> "Do you mean 'call mom' or 'call dad'?" -> "dad" lands
+        instead of dead-ending.
+        """
+        options = [c for c in candidates[:3] if c is not None]
+        self._pending_clarify = {
+            'options': [c.id for c in options],
+            'mod_action': mod_action,
+            'changes': dict(changes or {}),
+        }
+        names = " or ".join(f"'{c.title}'" for c in options)
+        if mod_action == 'delete':
+            return f"Do you mean {names}?"
+        return f"Which one do you mean — {names}?"
+
+    def answer_clarify(self, text: str) -> str:
+        """Resolve the pending 'which one?' question."""
+        pending = self._pending_clarify or {}
+        options = [self.db.get(i) for i in pending.get('options', [])]
+        options = [r for r in options if r is not None and r.status == 'pending']
+        if not options:
+            self._pending_clarify = None
+            return "Okay, never mind — there's nothing matching anymore."
+        mod_action = pending.get('mod_action')
+        changes = pending.get('changes', {}) or {}
+        lowered = re.sub(r'\s+', ' ', text.strip().lower()).strip(' ,.?!')
+
+        # Bail out ("neither", "never mind", ...).
+        if self.is_title_cancel(text) or re.match(
+                r'^(neither|none(\s+of\s+them)?|nothing|never\s?mind|'
+                r'forget\s+it|nope?|nah)\s*[.,!]*$', lowered):
+            self._pending_clarify = None
+            return "Okay, forget it."
+        # "all" / "both" applies to every option.
+        if re.search(r'\b(all|both|every|everything|each|them all)\b', lowered):
+            self._pending_clarify = None
+            return self._apply_to_all(options, mod_action, changes)
+        # Ordinals ("the first one", "number 2", "last").
+        idx: Optional[int] = None
+        if re.search(r'\bfirst\b|\b1st\b|\b1\b|#1\b', lowered):
+            idx = 0
+        elif re.search(r'\bsecond\b|\b2nd\b|\b2\b|#2\b', lowered):
+            idx = 1
+        elif re.search(r'\bthird\b|\b3rd\b|\b3\b|#3\b', lowered):
+            idx = 2
+        elif re.search(r'\b(last|final)\b', lowered):
+            idx = len(options) - 1
+        if idx is not None and 0 <= idx < len(options):
+            self._pending_clarify = None
+            return self._apply_change(options[idx], mod_action, changes)
+        # Title words ("dad" picks 'call dad' over 'call mom').
+        words = set(re.findall(r"[a-z']+", lowered))
+        scored = sorted(
+            options,
+            key=lambda r: -len(words & set(re.findall(r"[a-z']+", r.title.lower()))),
+        )
+        best = len(words & set(re.findall(r"[a-z']+", scored[0].title.lower())))
+        rest = max((len(words & set(re.findall(r"[a-z']+", r.title.lower())))
+                    for r in scored[1:]), default=0)
+        if best > 0 and best > rest:
+            self._pending_clarify = None
+            return self._apply_change(scored[0], mod_action, changes)
+        # Still unclear — ask again, keep waiting.
+        names = " or ".join(f"'{r.title}'" for r in options)
+        return f"Which one — {names}?"
+
+    def _apply_to_all(self, reminders: List[Reminder], action: str,
+                      changes: Dict[str, Any]) -> str:
+        """Apply one action to every reminder (answer was "all")."""
+        targets = [self.db.get(r.id) for r in reminders]
+        targets = [r for r in targets if r is not None and r.status == 'pending']
+        if not targets:
+            return "Okay, there's nothing left to change."
+        if action == 'update' and not changes:
+            return random.choice([
+                "I need a bit more than that — move them to when, or rename them to what?",
+                "What should I change them to — a new time or new names?",
+            ])
+        names = " and ".join(f"'{r.title}'" for r in targets)
+        if action == 'delete':
+            for r in targets:
+                self.db.delete(r.id)
+            return f"Done, I deleted {names}."
+        if action == 'complete':
+            for r in targets:
+                self.db.mark_done(r.id)
+            return f"Done, I marked {names} as complete."
+        detail = []
+        for r in targets:
+            self.db.update(r.id, title=changes.get('title'),
+                           due_at=changes.get('due_at'),
+                           repeat=changes.get('repeat'))
+        if changes.get('title'):
+            detail.append(f"renamed to '{changes['title']}'")
+        if changes.get('due_at'):
+            detail.append(f"moved to {_speakable_time(changes['due_at'])}")
+        suffix = (", " + ", ".join(detail)) if detail else ""
+        return f"Done, I updated {names}{suffix}."
+
+    def has_pending_update_value(self) -> bool:
+        """Whether we asked for a new name/date and wait for it."""
+        return self._pending_update_value is not None
+
+    def clear_pending_update_value(self) -> None:
+        """Drop the awaited new name/date (user moved on)."""
+        self._pending_update_value = None
+
+    # Words that are scaffolding, not a new name, in a value answer
+    # ("make it daily", "snooze it for 10 minutes" -> no rename).
+    _VALUE_FILLER = frozenset({
+        'make', 'set', 'change', 'changes', 'move', 'rename', 'renames',
+        'update', 'snooze', 'snoozes', 'remind', 'repeat', 'repeating',
+        'daily', 'weekly', 'weekdays', 'push', 'shift', 'delay',
+        'postpone', 'reschedule', 'defer', 'prepone',
+        'it', "it's", 'that', "that's", 'this', 'them', 'me',
+        'to', 'for', 'please', 'my', 'the', 'a', 'an', 'on', 'in',
+        'later', 'again', 'and', 'or', 'as', 'at', 'of', 'do',
+    })
+
+    def answer_update_value(self, text: str) -> str:
+        """Fill in the missing new name/date after 'move it to when?'.
+
+        Understands dates ("friday", "in 10 minutes", "6pm"), new names
+        ("tooth doctor"), both at once, and repeat words ("daily").
+        """
+        from desk_buddy.db.agents import clean_title
+        pending = self._pending_update_value or {}
+        reminder = self.db.get(pending.get('id')) if pending.get('id') else None
+        if reminder is None or reminder.status != 'pending':
+            self._pending_update_value = None
+            return "Okay, never mind — that one's gone."
+        if self.is_title_cancel(text):
+            self._pending_update_value = None
+            return "Okay, forget it."
+        answer = re.sub(
+            r'\b(every day|daily|weekdays|monday through friday|mon-fri|'
+            r'every week|weekly)\b', ' ', text, flags=re.IGNORECASE)
+        repeat = 'none'
+        lowered = text.lower()
+        if re.search(r'\b(every day|daily)\b', lowered):
+            repeat = 'daily'
+        elif re.search(r'\b(weekdays|monday through friday|mon-fri)\b', lowered):
+            repeat = 'weekdays'
+        elif re.search(r'\b(every week|weekly)\b', lowered):
+            repeat = 'weekly'
+        changes: Dict[str, Any] = {}
+        due = _fallback_due(answer)
+        if due:
+            changes['due_at'] = due
+        if repeat != 'none':
+            changes['repeat'] = repeat
+        stripped = _strip_time_expression(answer)
+        title = clean_title(stripped)
+        core_words = (set(re.findall(r"[a-z']+", stripped.lower()))
+                      - self._VALUE_FILLER)
+        if title and core_words:
+            changes['title'] = title
+        if not changes:
+            return random.choice([
+                "Sorry, I didn't get that — what time or name should I use?",
+                "Hmm, give me a time like Friday, or a new name.",
+            ])
+        self._pending_update_value = None
+        return self._apply_change(reminder, 'update', changes)
 
     def provide_title(self, text: str) -> str:
         """Fill in the name from the user's answer and create it.
@@ -457,6 +648,10 @@ JSON:"""
             r'(wrap(ped)?\s+up)\b',
             r'(move|change|update|mark|reschedule|postpone|push|shift|delay|drop|discard|erase)\b.*\b(reminder|task|it|that|this|them)\b',
             r'(move|change|update|reschedule|postpone|push|shift|delay)\b.*\bto\b.*(\d|am\b|pm\b|a\.m\.|p\.m\.|today|tomorrow|yesterday|tonight|monday|tuesday|wednesday|thursday|friday|saturday|sunday|morning|afternoon|evening|night)\b',
+            # Date updates without "to" ("move dentist friday", "push the
+            # meeting an hour"). With no title match these fall through to
+            # chat, so "move tomorrow's meeting" stays chat.
+            r'(move|change|update|reschedule|postpone|push|shift|delay|defer|prepone)\b.*\b(\d\s*(am|pm|a\.m\.|p\.m\.)|today|tomorrow|yesterday|tonight|monday|tuesday|wednesday|thursday|friday|saturday|sunday|morning|afternoon|evening|night)\b',
             # Name/date updates without a noun: "change call mom to call dad",
             # "rename X to Y", "move X to yesterday", "update the name/date
             # of X". The "to" (or name/date word) makes these unambiguous —
@@ -471,6 +666,22 @@ JSON:"""
             r'.*\boff my list\b',
             r'(i |ive |i\'ve |just )?(finished|completed)\b',
         ]
+        # Bare "move dentist appointment" (verb + named item, no new value):
+        # Agent 2 asks for the new name/date instead of dropping to chat.
+        # Idioms ("change the subject") never match a real title, so they
+        # stay chat — unless the user literally has that title.
+        if re.match(r'(move|change|update|rename|retitle)\b', core, flags=re.IGNORECASE):
+            if not re.search(r'\bchange the subject\b', core, flags=re.IGNORECASE):
+                try:
+                    seen = (set(re.findall(r"[a-z']+", core.lower()))
+                            - {'move', 'change', 'update', 'rename', 'retitle',
+                               'me', 'on', 'my', 'the', 'a', 'an', 'that',
+                               'this', 'it', 'them', 'please', 'reminder', 'task'})
+                    for r in self.db.list_pending():
+                        if seen & set(re.findall(r"[a-z']+", r.title.lower())):
+                            return True
+                except Exception:
+                    pass
         return any(re.match(p, core, flags=re.IGNORECASE) for p in ud_patterns)
     
     def _parse_create_command(
@@ -797,10 +1008,18 @@ JSON:"""
                 tstatus, tfound = resolve_by_time(text, [best_match] + rivals)
                 if tstatus == 'unique':
                     changes = fallback_update_changes(action, text)
+                    if action == 'update' and not changes:
+                        changes = infer_update_from_leftover(match_text, tfound)
                     return self._apply_change(tfound, action, changes)
-                options = " or ".join(f"'{m.title}'" for m in [best_match] + rivals[:2])
-                return f"Do you mean {options}?"
+                changes = fallback_update_changes(action, text)
+                if action == 'update' and not changes:
+                    changes = infer_update_from_leftover(match_text, best_match)
+                return self.ask_clarify([best_match] + rivals, action, changes)
             changes = fallback_update_changes(action, text)
+            if action == 'update' and not changes:
+                # No "to" ("move dentist friday", "rename dentist tooth
+                # doctor"): infer the new value from words around the title.
+                changes = infer_update_from_leftover(match_text, best_match)
             return self._apply_change(best_match, action, changes)
 
         # No title overlap — time-based identity ("my 3pm reminder",
@@ -808,15 +1027,17 @@ JSON:"""
         status, found = resolve_by_time(text, pending)
         if status == 'unique':
             changes = fallback_update_changes(action, text)
+            if action == 'update' and not changes:
+                changes = infer_update_from_leftover(match_text, found)
             return self._apply_change(found, action, changes)
         if status == 'clarify':
-            options = " or ".join(f"'{m.title}'" for m in found[:3])
-            return f"Do you mean {options}?"
+            changes = fallback_update_changes(action, text)
+            return self.ask_clarify(found, action, changes)
 
         # "that" / "it" / "my reminder" with exactly one pending item is
         # unambiguous — act on it instead of giving up.
         remainder = re.sub(
-            r'\b(delete|cancel|cancels|remove|snooze|complete|finish|finished|mark|done|move|change|changes|rename|update|clear|reschedule|postpone|push|bring|shift|delay|retitle|relabel|defer|prepone|scratch|drop|drops|discard|erase|forget|tick|ticks|check|cross|wrap|knock|take|takes|get|gets|put|later|again|hold|remind|reminds|me|in|an|off|back|forward|pushes|list|lists|please|the|a|an|my|that|this|it|them|for|to|by)\b',
+            r'\b(delete|cancel|cancels|remove|snooze|complete|finish|finished|mark|done|move|change|changes|rename|update|clear|reschedule|postpone|push|bring|shift|delay|retitle|relabel|defer|prepone|scratch|drop|drops|discard|erase|forget|tick|ticks|check|cross|wrap|knock|take|takes|get|gets|put|later|again|hold|remind|reminds|me|in|an|off|back|forward|pushes|list|lists|time|times|date|dates|day|please|the|a|an|my|that|this|it|them|for|to|by)\b',
             ' ', text.lower(),
         )
         # A bare duration ("snooze it for 10 minutes", "remind me later in
@@ -825,6 +1046,8 @@ JSON:"""
         remainder = re.sub(r'\b\d+\s*(minutes?|hours?|days?|moments?)\b', ' ', remainder)
         remainder = re.sub(r'\b(?:an?\s+)?(minutes?|hours?|days?|moments?)\b', ' ', remainder)
         remainder = re.sub(r'\b\d{1,2}(?::\d{2})?\s*(am|pm|a\.m\.|p\.m\.)\b', ' ', remainder)
+        # Leftover date words ("move them to friday") are not a name either.
+        remainder = _strip_time_expression(remainder)
         if is_pronoun_only_target(remainder) or not re.findall(r"[a-z']+", remainder):
             if len(pending) == 1:
                 changes = fallback_update_changes(action, text)
@@ -832,8 +1055,8 @@ JSON:"""
             # No identifying words ("snooze it for 10 minutes", "remind me
             # again in 10 minutes") with several items — ask which one
             # instead of guessing or dead-ending.
-            options = " or ".join(f"'{m.title}'" for m in pending[:3])
-            return f"Which one do you mean — {options}?"
+            changes = fallback_update_changes(action, text)
+            return self.ask_clarify(pending[:3], action, changes)
 
         # Broad "change X to Y" with no title overlap and no reminder/task
         # noun is probably chit-chat ("change the subject") — let main.py
@@ -874,11 +1097,13 @@ JSON:"""
 
         elif action == 'update':
             if not changes:
-                # E.g. bare "snooze it" with no duration and no LLM to infer
-                # one — don't pretend something happened.
+                # Named the item but no new value ("move dentist
+                # appointment", bare "snooze it") — stage it and ask for
+                # the new time/name next turn instead of dead-ending.
+                self._pending_update_value = {'id': reminder.id}
                 return random.choice([
-                    "I need a bit more than that — move it to when, or rename it to what?",
-                    "What should I change it to — a new time or a new name?",
+                    f"Got '{reminder.title}' — move it to when, or rename it to what?",
+                    f"Okay, '{reminder.title}' — what's the new time or name?",
                 ])
             # Handle snooze
             if 'due_at' in changes and changes['due_at'] is not None:

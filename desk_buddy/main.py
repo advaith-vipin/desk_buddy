@@ -246,7 +246,7 @@ class DeskBuddy:
                 # Naming / one-time answers are short ("gym", "yes") and often
                 # low-confidence — route them to the pending flow instead of
                 # bouncing them as garbled.
-                if (self.handler.has_pending_title() or self.handler.has_pending_one_time()) and text.strip():
+                if (self.handler.has_pending_title() or self.handler.has_pending_one_time() or self.handler.has_pending_clarify() or self.handler.has_pending_update_value()) and text.strip():
                     self._emit('input', text.strip())
                     self._emit('thinking')
                     state_logger.set_state('THINKING')
@@ -305,6 +305,45 @@ class DeskBuddy:
         # Check if awaiting clarification
         if self._awaiting_clarification and self._clarification_context:
             return self._handle_clarification(cleaned)
+
+        # We asked "which one?" for an update/delete — this turn picks it.
+        if self.handler.has_pending_clarify():
+            if self.handler.is_title_cancel(cleaned):
+                return self.handler.cancel_pending_clarify()
+            if self._is_reminder_command(cleaned):
+                # Fresh command instead of a pick — drop the question.
+                self.handler.clear_pending_clarify()
+            else:
+                intent = self._classify_intent(cleaned, confidence)
+                if intent == 'question':
+                    # Answer it, keep waiting for the pick.
+                    return self._chat_with_llm(cleaned, intent)
+                response = self.handler.answer_clarify(cleaned)
+                # Still unclear ("huh?") asks again — stay in this state.
+                if self.handler.has_pending_clarify():
+                    return response
+                self._remember(cleaned, response)
+                return response
+
+        # We asked for the new name/date ("move it to when?") — answers that.
+        if self.handler.has_pending_update_value():
+            if self.handler.is_title_cancel(cleaned):
+                self.handler.clear_pending_update_value()
+                return "Okay, forget it."
+            if self._is_reminder_command(cleaned):
+                # Fresh command instead of a value — drop the question.
+                self.handler.clear_pending_update_value()
+            else:
+                intent = self._classify_intent(cleaned, confidence)
+                if intent == 'question':
+                    # Answer it, keep waiting for the value.
+                    return self._chat_with_llm(cleaned, intent)
+                response = self.handler.answer_update_value(cleaned)
+                # Still unclear asks again — stay in this state.
+                if self.handler.has_pending_update_value():
+                    return response
+                self._remember(cleaned, response)
+                return response
 
         # We asked "is this a one-time reminder?" — this turn answers that.
         if self.handler.has_pending_one_time():

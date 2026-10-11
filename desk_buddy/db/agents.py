@@ -434,6 +434,45 @@ def _shift_now(amount: int, unit: str) -> str:
     return _shift_amount(amount, unit)
 
 
+def infer_update_from_leftover(match_text: str, reminder: Reminder) -> Dict:
+    """Salvage a rename and/or new date from text around the matched title.
+
+    For commands without "to" ("move dentist friday", "rename dentist
+    tooth doctor"): take what follows the old title — positional, so a
+    new name sharing words with the old one ("buy milk" -> "buy oat
+    milk") survives. A date in the remainder becomes ``due_at`` (past
+    dates roll forward via :func:`_fallback_due`); otherwise the
+    remainder becomes the new title. Returns {} when nothing usable
+    remains.
+    """
+    lowered = match_text.lower()
+    title_lower = reminder.title.lower()
+    after = ""
+    pos = lowered.find(title_lower)
+    if pos != -1:
+        after = match_text[pos + len(title_lower):]
+    else:
+        # Title words scattered — cut after the earliest title word.
+        best = None
+        for w in re.findall(r"[a-z']+", title_lower):
+            q = lowered.find(w)
+            if q != -1 and (best is None or q < best[0]):
+                best = (q, w)
+        if best is not None:
+            after = match_text[best[0] + len(best[1]):]
+    after = re.sub(r'^\s*to\b\s*', '', after.strip(' ,.')).strip()
+    if not after:
+        return {}
+    changes: Dict = {}
+    due = _fallback_due(after)
+    if due:
+        changes['due_at'] = due
+    title = clean_title(_strip_time_expression(after))
+    if title:
+        changes['title'] = title
+    return changes
+
+
 # --- Title cleanup ("buy milk", not "please buy milk task") -----------------
 # Words that are almost never part of a name. Stripped from the edges of a
 # title, or dropped outright when they ride along with real words.
@@ -769,8 +808,7 @@ class MatchAgent:
         if status == 'unique':
             return h._apply_change(found, intent.mod_action, intent.changes)
         if status == 'clarify':
-            options = " or ".join(f"'{m.title}'" for m in found[:3])
-            return f"Do you mean {options}?"
+            return h.ask_clarify(found, intent.mod_action, intent.changes)
         # Second: instant keyword/sound-alike match. Skips the MATCH LLM call
         # (a full ~5-20s round-trip on Pi CPU) when the target clearly names
         # one pending item — the common case for "delete X" / "mark X done".
@@ -792,8 +830,7 @@ class MatchAgent:
         if confidence == "low":
             matches = h._find_similar(intent.target, pending)
             if len(matches) >= 2:
-                options = " or ".join(f"'{m.title}'" for m in matches[:3])
-                return f"Do you mean {options}?"
+                return h.ask_clarify(matches, intent.mod_action, intent.changes)
             return "I'm not sure which one you mean. Want me to list your reminders?"
         reminder = h.db.get(match_id)
         if not reminder or reminder.status != "pending":

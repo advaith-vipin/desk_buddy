@@ -295,3 +295,152 @@ class TestPastDatesRollForward:
             assert handler.db.count_pending() == 1
         finally:
             os.unlink(path)
+
+
+class TestUpdateNameTimeDate:
+    """Name, time and date updates land — with or without 'to' (LLM down)."""
+
+    def _fresh(self):
+        f = tempfile.NamedTemporaryFile(suffix=".db", delete=False)
+        path = f.name
+        f.close()
+        db = RemindersDB(path)
+        h = ReminderHandler()
+        h.db = db
+        mock_llm = Mock()
+        mock_llm.is_available.return_value = False
+        h.llm = mock_llm
+        h.db.create('reminder', 'call mom', _today_at(15))
+        h.db.create('reminder', 'dentist appointment', _today_at(14))
+        h.db.create('task', 'buy milk')
+        return h, path
+
+    def _titles(self, h):
+        return {r.title: r for r in h.db.list_pending()}
+
+    def test_move_without_to_lands(self):
+        h, p = self._fresh()
+        try:
+            assert "moved to" in h.handle_command("move dentist friday").lower()
+            got = self._titles(h)["dentist appointment"]
+            assert got.due_at is not None and datetime.fromisoformat(got.due_at).weekday() == 4
+        finally:
+            os.unlink(p)
+
+    def test_rename_without_to_lands(self):
+        h, p = self._fresh()
+        try:
+            assert "oat milk" in h.handle_command("rename buy milk buy oat milk").lower()
+            assert "buy oat milk" in self._titles(h)
+        finally:
+            os.unlink(p)
+
+    def test_named_item_asks_then_date_answer_lands(self):
+        h, p = self._fresh()
+        try:
+            ask = h.handle_command("move dentist appointment")
+            assert "when" in ask.lower() or "what" in ask.lower()
+            assert h.has_pending_update_value()
+            assert "moved to" in h.answer_update_value("friday").lower()
+            assert not h.has_pending_update_value()
+            got = self._titles(h)["dentist appointment"]
+            assert datetime.fromisoformat(got.due_at).weekday() == 4
+        finally:
+            os.unlink(p)
+
+    def test_snooze_named_item_then_duration_lands(self):
+        h, p = self._fresh()
+        try:
+            h.handle_command("snooze buy milk")
+            assert h.has_pending_update_value()
+            before = datetime.now()
+            assert "moved to" in h.answer_update_value("for 10 minutes").lower()
+            got = self._titles(h)["buy milk"]
+            delta = (datetime.fromisoformat(got.due_at) - before).total_seconds()
+            assert 9 * 60 <= delta <= 11 * 60
+        finally:
+            os.unlink(p)
+
+    def test_repeat_value_lands_without_rename(self):
+        h, p = self._fresh()
+        try:
+            h.handle_command("move buy milk")
+            assert "daily" in h.answer_update_value("make it daily").lower()
+            got = self._titles(h)["buy milk"]
+            assert got.repeat == "daily"
+        finally:
+            os.unlink(p)
+
+    def test_value_cancel_keeps_item(self):
+        h, p = self._fresh()
+        try:
+            h.handle_command("move dentist appointment")
+            assert "forget" in h.answer_update_value("never mind").lower()
+            assert h.db.count_pending() == 3
+        finally:
+            os.unlink(p)
+
+    def test_clarify_pick_lands(self):
+        h, p = self._fresh()
+        try:
+            h.db.create('reminder', 'call dad', _today_at(16))
+            ask = h.handle_command("delete call")
+            assert "mean" in ask.lower()
+            assert h.has_pending_clarify()
+            assert "delet" in h.answer_clarify("dad").lower()
+            assert not h.has_pending_clarify()
+            assert "call dad" not in self._titles(h)
+            assert "call mom" in self._titles(h)
+        finally:
+            os.unlink(p)
+
+    def test_clarify_ordinal_and_all(self):
+        h, p = self._fresh()
+        try:
+            h.db.create('reminder', 'call dad', _today_at(16))
+            h.handle_command("delete call")
+            assert "delet" in h.answer_clarify("both").lower()
+            assert "call mom" not in self._titles(h)
+            assert "call dad" not in self._titles(h)
+        finally:
+            os.unlink(p)
+        h, p = self._fresh()
+        try:
+            ask = h.handle_command("move it to friday")
+            assert "mean" in ask.lower()
+            assert "moved to" in h.answer_clarify("the first one").lower()
+        finally:
+            os.unlink(p)
+
+    def test_clarify_then_value_chain(self):
+        h, p = self._fresh()
+        try:
+            h.handle_command("snooze that")
+            assert h.has_pending_clarify()
+            mid = h.answer_clarify("buy milk")
+            assert h.has_pending_update_value(), mid
+            assert "moved to" in h.answer_update_value("for 10 minutes").lower()
+            assert not h.has_pending_update_value()
+        finally:
+            os.unlink(p)
+
+    def test_full_voice_turns_update_and_delete(self):
+        from desk_buddy.main import DeskBuddy
+        h, p = self._fresh()
+        try:
+            b = DeskBuddy.__new__(DeskBuddy)
+            b.handler = h
+            b.db = h.db
+            b._history = []
+            b._awaiting_clarification = False
+            b._clarification_context = None
+            b.llm = Mock()
+            b.llm.is_available.return_value = False
+            b.search = Mock()
+            ask = b._process_text("move dentist appointment").lower()
+            assert "when" in ask or "what" in ask or "time" in ask or "name" in ask
+            assert "moved to" in b._process_text("friday").lower()
+            assert "delet" in b._process_text("delete buy milk").lower()
+            assert "buy milk" not in self._titles(h)
+        finally:
+            os.unlink(p)

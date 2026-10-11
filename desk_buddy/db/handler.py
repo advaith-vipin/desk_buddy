@@ -428,6 +428,14 @@ JSON:"""
             r'(delete|cancel|remove|snooze|complete|finish|rename|reschedule|postpone)\b',
             r'(move|change|update|mark|reschedule|postpone|push|shift|delay)\b.*\b(reminder|task|it|that|this|them)\b',
             r'(move|change|update|reschedule|postpone|push|shift|delay)\b.*\bto\b.*(\d|am\b|pm\b|a\.m\.|p\.m\.|today|tomorrow|tonight|monday|tuesday|wednesday|thursday|friday|saturday|sunday|morning|afternoon|evening|night)\b',
+            # Name/date updates without a noun: "change call mom to call dad",
+            # "rename X to Y", "update the name/date of X". The "to" (or
+            # name/date word) makes these unambiguous — bare "change the
+            # subject" / "move on" still stays chat.
+            r'(rename|change|update)\b.*\bto\b',
+            r'(rename|change|update)\b.*\b(name|title)\b',
+            r'(move|reschedule|postpone|push|shift|delay)\b.*\b(date|time|due)\b',
+            r'(reschedule|postpone|push|shift|delay)\b.*\bto\b',
             r'(mark|complete|finish|finished|completed)\b.*\bdone\b',
             r'(i |ive |i\'ve |just )?(finished|completed)\b',
         ]
@@ -620,7 +628,7 @@ JSON:"""
     
     def _fallback_keyword_match(self, text: str) -> str:
         """Fallback to simple keyword matching when LLM unavailable."""
-        from desk_buddy.db.agents import is_pronoun_only_target
+        from desk_buddy.db.agents import NOT_A_COMMAND, is_pronoun_only_target, resolve_by_time
         pending = self.db.list_pending()
         if not pending:
             return "You don't have any pending reminders or tasks."
@@ -641,15 +649,32 @@ JSON:"""
             action = 'delete'
         elif any(w in text for w in ['done', 'complete', 'finish', 'mark']):
             action = 'complete'
-        elif any(w in text for w in ['move', 'change', 'rename', 'update', 'snooze', 'reschedule', 'postpone']):
+        elif any(w in text for w in ['move', 'change', 'rename', 'update', 'snooze', 'reschedule', 'postpone', 'push', 'shift', 'delay']):
             action = 'update'
 
         if not action:
             return "Hmm, what do you mean by that?"
 
+        # Time-based identity first ("my 3pm reminder", "tomorrow's task"):
+        # exact and instant, and it ignores the new name/date after "to".
+        status, found = resolve_by_time(text, pending)
+        if status == 'unique':
+            changes = fallback_update_changes(action, text)
+            return self._apply_change(found, action, changes)
+        if status == 'clarify':
+            options = " or ".join(f"'{m.title}'" for m in found[:3])
+            return f"Do you mean {options}?"
+
+        # For "change X to Y" / "move X to <date>", match on the OLD part
+        # (before "to") so the new name doesn't vote for the wrong item.
+        match_text = text
+        if action == 'update':
+            parts = re.split(r'\bto\b', text, maxsplit=1)
+            if len(parts) == 2 and parts[0].strip():
+                match_text = parts[0]
         # Find best match by keyword overlap (punctuation-stripped so a
         # trailing '?' in "delete my reminder about mom?" still matches).
-        text_words = set(re.findall(r"[a-z']+", text.lower()))
+        text_words = set(re.findall(r"[a-z']+", match_text.lower()))
         best_match = None
         best_score = 0
 
@@ -661,20 +686,42 @@ JSON:"""
                 best_match = r
 
         if best_match and best_score > 0:
+            # Genuinely ambiguous ("call" matches "call mom" + "call dad")?
+            # Ask instead of guessing wrong.
+            rivals = [r for r in pending if r.id != best_match.id
+                      and len(text_words & set(re.findall(r"[a-z']+", r.title.lower()))) >= best_score
+                      and best_score > 0]
+            if rivals:
+                options = " or ".join(f"'{m.title}'" for m in [best_match] + rivals[:2])
+                return f"Do you mean {options}?"
             changes = fallback_update_changes(action, text)
             return self._apply_change(best_match, action, changes)
 
         # "that" / "it" / "my reminder" with exactly one pending item is
         # unambiguous — act on it instead of giving up.
-        if len(pending) == 1:
-            remainder = re.sub(
-                r'\b(delete|cancel|cancels|remove|snooze|complete|finish|finished|mark|done|move|change|changes|rename|update|clear|reschedule|postpone|please|the|a|an|my|that|this|it|them|for|to)\b',
-                ' ', text.lower(),
-            )
-            if is_pronoun_only_target(remainder) or not re.findall(r"[a-z']+", remainder):
+        remainder = re.sub(
+            r'\b(delete|cancel|cancels|remove|snooze|complete|finish|finished|mark|done|move|change|changes|rename|update|clear|reschedule|postpone|push|shift|delay|please|the|a|an|my|that|this|it|them|for|to)\b',
+            ' ', text.lower(),
+        )
+        # A bare duration ("snooze it for 10 minutes") leaves "10 minutes"
+        # behind — strip it so pronoun targets still count as pronoun-only.
+        remainder = re.sub(r'\b\d+\s*(minutes?|hours?|days?)\b', ' ', remainder)
+        remainder = re.sub(r'\b\d{1,2}(?::\d{2})?\s*(am|pm|a\.m\.|p\.m\.)\b', ' ', remainder)
+        if is_pronoun_only_target(remainder) or not re.findall(r"[a-z']+", remainder):
+            if len(pending) == 1:
                 changes = fallback_update_changes(action, text)
                 return self._apply_change(pending[0], action, changes)
+            # Pronoun with several items ("snooze it for 10 minutes") is
+            # ambiguous between items, not chit-chat — ask which one.
+            if re.search(r'\b(it|that|this|them|my|the)\b', text.lower()):
+                options = " or ".join(f"'{m.title}'" for m in pending[:3])
+                return f"Which one do you mean — {options}?"
 
+        # Broad "change X to Y" with no title overlap and no reminder/task
+        # noun is probably chit-chat ("change the subject") — let main.py
+        # route it to conversation instead of a dead-end "couldn't find".
+        if not re.search(r'\b(remind|reminder|reminders|task|tasks|todo|to-?dos?)\b', text.lower()):
+            return NOT_A_COMMAND
         return "I couldn't find that one. Want me to list your reminders?"
     
     def _apply_change(self, reminder: Reminder, action: str, changes: Dict[str, Any]) -> str:

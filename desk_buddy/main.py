@@ -525,8 +525,14 @@ class DeskBuddy:
         ):
             return True
         if 'task' in lowered and any(
-            w in lowered for w in ('delete', 'cancel', 'remove', 'done', 'complete', 'finish', 'mark', 'snooze', 'reschedule', 'postpone')
+            w in lowered for w in ('delete', 'cancel', 'remove', 'done', 'complete', 'finish', 'mark', 'snooze', 'reschedule', 'postpone', 'rename', 'change', 'update', 'move')
         ):
+            return True
+        # Unambiguous update verbs even without a noun: "rename X to Y",
+        # "reschedule X to Friday", "change X to Y".
+        if re.search(r'\b(rename|reschedule|postpone)\b', lowered):
+            return True
+        if re.search(r'\b(change|update|move)\b.*\bto\b', lowered):
             return True
         return False
 

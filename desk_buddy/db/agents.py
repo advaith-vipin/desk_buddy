@@ -56,7 +56,24 @@ def _strip_lead(text: str) -> str:
 _BARE_COMMAND_VERBS = (
     'delete', 'cancel', 'remove', 'snooze', 'complete', 'finish',
     'mark', 'move', 'change', 'rename', 'update', 'clear',
+    'reschedule', 'postpone',
 )
+
+
+# Words that carry no identity on their own ("that", "my reminder"): when
+# they are ALL the target names and exactly one item is pending, that item
+# is the obvious referent.
+_PRONOUN_TARGET_WORDS = frozenset({
+    'it', 'that', 'this', 'them', 'those', 'they',
+    'my', 'the', 'a', 'an', 'one',
+    'reminder', 'reminders', 'task', 'tasks',
+})
+
+
+def is_pronoun_only_target(target: str) -> bool:
+    """Whether ``target`` names nothing specific ("that", "my reminder")."""
+    words = re.findall(r"[a-z']+", (target or '').lower())
+    return bool(words) and all(w in _PRONOUN_TARGET_WORDS for w in words)
 
 
 # Exact sentinel the voice loop recognises: when the text turns out not to be
@@ -223,67 +240,161 @@ def resolve_by_time(target: str, pending: List[Reminder]
 def fallback_update_changes(action: Optional[str], raw: str) -> Dict:
     """Build ``changes`` without the LLM (Agent 2 fallback path).
 
-    Understands "move X to 4pm / Friday", "rename X to Y",
-    "snooze for 10 minutes" and "in 2 hours" so updates still land.
+    Understands "move X to 4pm / Friday / tomorrow at 5pm",
+    "rename X to Y" (including "change X to Y" and combined
+    "change X to Y tomorrow at 5pm" for name+date in one go),
+    "update the name/date of X to ...", "snooze for 10 minutes"
+    and "in 2 hours" so updates still land.
     """
     if action != 'update':
         return {}
     m = re.search(r'\bto\b\s*(.+)$', raw)
     if m:
         after = m.group(1).strip(' ,.')
-        # A time/date after "to" is the new due time...
+        # Combined name + date ("change call mom to call dad tomorrow
+        # at 5pm"): pull the date out, whatever is left is the new name.
         due = _fallback_due(after)
+        leftover = _strip_time_expression(after)
+        title = re.sub(r'\b(reminder|task)\b', '', leftover).strip(' ,.')
+        # Lazy import: clean_title lives in this module, no cycle.
+        try:
+            title = clean_title(title)
+        except Exception:
+            pass
+        changes: Dict = {}
         if due:
-            return {'due_at': due}
-        # ...otherwise it is the new title ("rename X to Y").
-        title = re.sub(r'\b(reminder|task)\b', '', after).strip(' ,.')
+            changes['due_at'] = due
         if title:
-            return {'title': title}
-        return {}
-    m = re.search(r'\bfor\s+(\d+)\s*(minutes?|hours?)\b', raw)
+            # Pure date ("move X to Friday") leaves nothing name-like —
+            # that is a date-only update, not a rename to "".
+            changes['title'] = title
+        if changes:
+            return changes
+        # Nothing usable after "to" — fall through to for/in patterns.
+    m = re.search(r'\bfor\s+(\d+)\s*(minutes?|hours?|days?)\b', raw)
     if m:
-        return {'due_at': _shift_now(int(m.group(1)), m.group(2))}
-    m = re.search(r'\bin\s+(\d+)\s*(minutes?|hours?)\b', raw)
+        return {'due_at': _shift_amount(int(m.group(1)), m.group(2))}
+    m = re.search(r'\bin\s+(\d+)\s*(minutes?|hours?|days?)\b', raw)
     if m:
-        return {'due_at': _shift_now(int(m.group(1)), m.group(2))}
+        return {'due_at': _shift_amount(int(m.group(1)), m.group(2))}
     return {}
 
 
+def _strip_time_expression(text: str) -> str:
+    """Remove the date/time part of ``text`` so a new name remains.
+
+    "call dad tomorrow at 5pm" -> "call dad". Pure dates -> "".
+    """
+    cleaned = text
+    for pattern in (
+        r'\b(tomorrow|today)\s+at\s+\d{1,2}(?::\d{2})?\s*(?:am|pm|a\.m\.|p\.m\.)',
+        r'\bat\s+\d{1,2}(?::\d{2})?\s*(?:am|pm|a\.m\.|p\.m\.)?',
+        r'\b\d{1,2}(?::\d{2})?\s*(?:am|pm|a\.m\.|p\.m\.)',
+        r'\b\d{1,2}:\d{2}\b',
+        r'\bnext\s+\w+day\b',
+        r'\b(monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b',
+        r'\b(tomorrow|today|tonight)\b',
+        r'\b(morning|afternoon|evening|night)\b',
+        r'\bin\s+\d+\s+(?:minutes?|hours?|days?)\b',
+        r'\bfor\s+\d+\s+(?:minutes?|hours?|days?)\b',
+        r'\b\d{1,2}(?:st|nd|rd|th)?\s+(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b',
+        r'\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s+\d{1,2}(?:st|nd|rd|th)?\b',
+    ):
+        cleaned = re.sub(pattern, ' ', cleaned, flags=re.IGNORECASE)
+    return re.sub(r'\s+', ' ', cleaned).strip(' ,.')
+
+
 def _fallback_due(expr: str) -> Optional[str]:
-    """Turn "4pm", "Friday", "tomorrow" into an ISO timestamp, or None."""
+    """Turn "4pm", "Friday at 4pm", "tomorrow", "Oct 15" into ISO, or None."""
     from dateutil.relativedelta import relativedelta
+    from dateutil import parser as date_parser
     now = datetime.now()
     lowered = expr.lower()
-    m = _TIME_RE.search(lowered) or _TIME24_RE.search(lowered)
-    if m:
-        ref = parse_time_reference(expr)
-        if ref and ref['hour'] is not None:
+
+    # Combined / single references first (weekday+time handled exactly).
+    ref = parse_time_reference(expr)
+    if ref is not None:
+        if ref['weekday'] is not None and ref['hour'] is not None:
+            days_ahead = (ref['weekday'] - now.weekday()) % 7
+            due = (now + relativedelta(days=days_ahead)).replace(
+                hour=ref['hour'], minute=ref['minute'],
+                second=0, microsecond=0)
+            if due <= now:
+                due += relativedelta(days=7)
+            return due.isoformat()
+        if ref['weekday'] is not None:
+            days_ahead = (ref['weekday'] - now.weekday()) % 7 or 7
+            return (now + relativedelta(days=days_ahead)).replace(
+                hour=9, minute=0, second=0, microsecond=0).isoformat()
+        if ref['date'] in ('today', 'tomorrow') and ref['hour'] is not None:
+            base = now.date() if ref['date'] == 'today' else now.date().fromordinal(
+                now.date().toordinal() + 1)
+            due = datetime(base.year, base.month, base.day,
+                           ref['hour'], ref['minute'])
+            if due <= now:
+                due += relativedelta(days=1)
+            return due.isoformat()
+        if ref['hour'] is not None:
             due = now.replace(hour=ref['hour'], minute=ref['minute'],
                               second=0, microsecond=0)
             if due <= now:
                 due += relativedelta(days=1)
             return due.isoformat()
-        return None
-    if re.search(r'\btomorrow\b', lowered):
-        day = now.date().fromordinal(now.date().toordinal() + 1)
-        return datetime(day.year, day.month, day.day, 9, 0).isoformat()
-    if re.search(r'\btoday\b', lowered):
-        return now.replace(hour=9, minute=0, second=0, microsecond=0).isoformat()
-    for name, idx in _WEEKDAYS.items():
-        if re.search(r'\b' + name + r'\b', lowered):
-            days_ahead = (idx - now.weekday()) % 7 or 7
-            due = (now + relativedelta(days=days_ahead)).replace(
-                hour=9, minute=0, second=0, microsecond=0)
-            return due.isoformat()
+        if ref['date'] is not None:
+            if ref['date'] == 'tomorrow':
+                day = now.date().fromordinal(now.date().toordinal() + 1)
+            else:
+                day = now.date()
+                if ref['daypart'] in ('evening', 'night'):
+                    due = now.replace(hour=19 if ref['daypart'] == 'evening' else 22,
+                                      minute=0, second=0, microsecond=0)
+                    if due > now:
+                        return due.isoformat()
+            hour = {'morning': 9, 'afternoon': 14, 'evening': 19, 'night': 22}.get(
+                ref['daypart'], 9)
+            return datetime(day.year, day.month, day.day, hour, 0).isoformat()
+
+    # Relative ("in 2 hours", "for 10 minutes").
+    m = re.search(r'\b(?:in|for)\s+(\d+)\s*(minutes?|hours?|days?)\b', lowered)
+    if m:
+        return _shift_amount(int(m.group(1)), m.group(2))
+
+    # Explicit calendar dates ("october 15", "15 oct", "12/25").
+    try:
+        default = now.replace(hour=9, minute=0, second=0, microsecond=0)
+        parsed = date_parser.parse(expr, fuzzy=True, default=default)
+        # Guard: dateutil invents "today" for pure names ("call dad" ->
+        # today 9am). Only accept when the text actually names a
+        # month/day number.
+        if re.search(r'\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?|\d{1,2}(?:st|nd|rd|th)?\b.*\b\d|\b\d{1,2}[/-]\d{1,2})\b', lowered):
+            if parsed <= now:
+                # Date without a year that already passed -> next year.
+                try:
+                    parsed = parsed.replace(year=parsed.year + 1)
+                except ValueError:
+                    pass
+            return parsed.isoformat()
+    except Exception:
+        pass
     return None
 
 
-def _shift_now(amount: int, unit: str) -> str:
-    """Now plus N minutes/hours as ISO (for snooze-style fallbacks)."""
+def _shift_amount(amount: int, unit: str) -> str:
+    """Now plus N minutes/hours/days as ISO (for snooze-style fallbacks)."""
     from dateutil.relativedelta import relativedelta
     unit = unit.lower()
-    delta = relativedelta(hours=amount) if unit.startswith('hour') else relativedelta(minutes=amount)
+    if unit.startswith('hour'):
+        delta = relativedelta(hours=amount)
+    elif unit.startswith('day'):
+        delta = relativedelta(days=amount)
+    else:
+        delta = relativedelta(minutes=amount)
     return (datetime.now() + delta).isoformat()
+
+
+def _shift_now(amount: int, unit: str) -> str:
+    """Back-compat alias for :func:`_shift_amount`."""
+    return _shift_amount(amount, unit)
 
 
 # --- Title cleanup ("buy milk", not "please buy milk task") -----------------
@@ -301,6 +412,72 @@ _TITLE_TRAILING = (
     'please', 'thanks', 'thank you', 'okay', 'ok',
     'at', 'on', 'for', 'to', 'about', 'and',
 )
+
+# Leading answer scaffolding ("it's called X", "my reminder is X",
+# "call it X") — stripped before anything else so only the name remains.
+_ANSWER_LEAD_RES = [
+    re.compile(r"^(?:yeah|yes|yep|yup|sure|okay|ok|alright|well|so|um|uh|uhm|er|ah|like|just|actually)[\s,]+", re.IGNORECASE),
+    re.compile(r"^(?:it'?s|it\s+is|that'?s|that\s+is|this\s+is)\s+(?:called|named|about|for)\b[\s,]*", re.IGNORECASE),
+    re.compile(r"^(?:my\s+(?:reminder|task)(?:'s)?(?:\s+name)?(?:\s+is)?|the\s+name(?:\s+is)?|call\s+it|name\s+it|reminder\s+is|task\s+is)\b[\s,]*", re.IGNORECASE),
+    re.compile(r"^(?:it|its|that|this)\b[\s,]+", re.IGNORECASE),
+]
+
+# Trailing chatter after the name ("buy milk, that's it", "call mom please
+# do X", "buy milk oh and also..."). Anything from the marker on is dropped
+# so only the name reaches the DB. Bare "and" is NOT cut ("milk and eggs").
+_TRAILING_CUT_RES = [
+    re.compile(r"\bthat'?s\s+(it|all|about\s+it|everything)\b", re.IGNORECASE),
+    re.compile(r"\bthat\s+is\s+(it|all)\b", re.IGNORECASE),
+    re.compile(r"\b(thanks|thank\s+you)\b", re.IGNORECASE),
+    re.compile(r"\bplease\b", re.IGNORECASE),
+    re.compile(r"\bby\s+the\s+way\b", re.IGNORECASE),
+    re.compile(r"\band\s+(also|then|can\s+you|could\s+you|will\s+you|would\s+you|please)\b", re.IGNORECASE),
+    re.compile(r"\balso\s+(remind|add|can|could|please)\b", re.IGNORECASE),
+    re.compile(r"\b(and\s+remind|and\s+add)\b", re.IGNORECASE),
+    re.compile(r"\b(oh|anyway|actually|also)\b", re.IGNORECASE),
+    re.compile(r"\bthen\b", re.IGNORECASE),
+    re.compile(r"\b(yeah|yep|yes|okay|ok|alright|sure)\b", re.IGNORECASE),
+]
+
+
+def _strip_answer_lead(text: str) -> str:
+    """Strip "it's called / my reminder is / call it" style prefixes."""
+    for _ in range(5):
+        changed = False
+        for rx in _ANSWER_LEAD_RES:
+            cleaned = rx.sub('', text).strip(' ,.')
+            if cleaned != text:
+                text = cleaned
+                changed = True
+                break
+        if not changed:
+            break
+    return text.strip(' ,.')
+
+
+def _truncate_trailing_chatter(text: str) -> str:
+    """Keep only the name: cut anything after trailing-chatter markers.
+
+    "buy milk, that's it" -> "buy milk". "call mom yeah do X" -> "call mom".
+    Returns the original text when no marker (or only empty prefix) is found.
+    """
+    if not text:
+        return text
+    # First sentence only: "buy milk. remind me tomorrow" -> "buy milk".
+    first = re.split(r'[.!?;]+', text)[0].strip()
+    if first:
+        text = first
+    earliest = None
+    for rx in _TRAILING_CUT_RES:
+        m = rx.search(text)
+        if m and m.start() > 0:
+            if earliest is None or m.start() < earliest:
+                earliest = m.start()
+    if earliest is not None:
+        prefix = text[:earliest].strip(' ,.')
+        if prefix:
+            return prefix
+    return text
 
 # Redundant when they ride along with real words ("dentist reminder").
 # If the whole title is one of these, there is no name at all.
@@ -336,12 +513,22 @@ def _strip_words(text: str, words, edge: str) -> str:
 def clean_title(raw: Optional[str]) -> str:
     """Reduce a raw title to the name a person would actually call it.
 
-    "please buy milk task thanks" -> "buy milk". Returns "" when nothing
-    name-like is left, so the caller knows to ask for a name.
+    "please buy milk task thanks" -> "buy milk". Anything after the name
+    ("buy milk, that's it", "call mom yeah do X") is cut so only the name
+    reaches the DB. Returns "" when nothing name-like is left, so the
+    caller knows to ask for a name.
     """
     if not raw:
         return ''
     text = re.sub(r'\s+', ' ', raw).strip(' ,.')
+    # Answer-style prefixes first ("it's called X" -> "X").
+    text = _strip_answer_lead(text)
+    # Trailing chatter after the name ("X that's it" -> "X").
+    text = _truncate_trailing_chatter(text)
+    text = _strip_words(text, _TITLE_LEAD, 'lead')
+    text = _strip_words(text, _TITLE_TRAILING, 'trail')
+    # One more pass: cutting can expose new scaffolding ("yeah, it's X").
+    text = _strip_answer_lead(text)
     text = _strip_words(text, _TITLE_LEAD, 'lead')
     text = _strip_words(text, _TITLE_TRAILING, 'trail')
     tokens = text.split()
@@ -440,42 +627,34 @@ class MatchAgent:
     # -- create -----------------------------------------------------------
     def _do_create(self, intent: Intent) -> str:
         h = self._handler
-        if not intent.title:
-            # No name given ("remind me", "remind me at 3pm") — remember the
-            # half-built reminder and ask for a name on this turn.
-            h.set_pending_title(kind=intent.kind, due_at=intent.due_at,
-                                repeat=intent.repeat)
-            if intent.due_at:
-                when = h._speakable_time(intent.due_at)
-                return random.choice([
-                    f"Got the time, {when} — what's it for?",
-                    f"Okay, for {when}. What should I call it?",
-                ])
+        # Always ask for a name: the create command only stages a half-built
+        # reminder (kind/due/repeat + guessed title). The next turn's answer
+        # is filtered to just the name before anything reaches the DB.
+        h.set_pending_title(kind=intent.kind, due_at=intent.due_at,
+                            repeat=intent.repeat,
+                            suggested_title=intent.title or None)
+        if intent.title and intent.due_at:
+            when = h._speakable_time(intent.due_at)
             return random.choice([
-                "What should I call it?",
-                "What would you like me to remind you about?",
-                "Sure — what's the reminder about?",
+                f"I heard '{intent.title}' for {when} — what should I call it?",
+                f"Got '{intent.title}' for {when}. What name should I save?",
             ])
-        reminder = h.db.create(kind=intent.kind, title=intent.title,
-                               due_at=intent.due_at, repeat=intent.repeat)
-        if reminder is None:
-            return (f"You're maxed out at {h.db.max_pending} reminders. "
-                    "Want me to clear one first?")
-        opener = random.choice([
-            "Got it",
-            "Done",
-            "Okay",
-            "You're all set",
-            "Consider it handled",
-        ])
+        if intent.title:
+            return random.choice([
+                f"I heard '{intent.title}' — what should I call it?",
+                f"Got '{intent.title}'. What name should I save for it?",
+            ])
         if intent.due_at:
             when = h._speakable_time(intent.due_at)
-            response = f"{opener}! I've added that {intent.kind}, '{intent.title}', for {when}."
-        else:
-            response = f"{opener}! I've added that {intent.kind}, '{intent.title}'."
-        if intent.repeat != "none":
-            response += f" It'll repeat {intent.repeat}."
-        return response
+            return random.choice([
+                f"Got the time, {when} — what's it for?",
+                f"Okay, for {when}. What should I call it?",
+            ])
+        return random.choice([
+            "What should I call it?",
+            "What would you like me to remind you about?",
+            "Sure — what's the reminder about?",
+        ])
 
     # -- list -------------------------------------------------------------
     def _do_list(self, text: str) -> str:
@@ -553,11 +732,23 @@ class MatchAgent:
         if status == 'clarify':
             options = " or ".join(f"'{m.title}'" for m in found[:3])
             return f"Do you mean {options}?"
+        # Second: instant keyword/sound-alike match. Skips the MATCH LLM call
+        # (a full ~5-20s round-trip on Pi CPU) when the target clearly names
+        # one pending item — the common case for "delete X" / "mark X done".
+        similar = h._find_similar(intent.target, pending)
+        if len(similar) == 1:
+            return h._apply_change(similar[0], intent.mod_action, intent.changes)
+        # 2+ similar: genuinely ambiguous — fall through to the LLM matcher
+        # below, which decides between a confident pick and clarification.
         match_result = h._match_target(intent.target, pending)
         if match_result is None:
             return h._fallback_keyword_match(intent.raw)
         match_id, confidence = match_result
         if match_id is None:
+            # "that" / "my reminder" with exactly one pending item is
+            # unambiguous — act on it instead of giving up.
+            if len(pending) == 1 and is_pronoun_only_target(intent.target):
+                return h._apply_change(pending[0], intent.mod_action, intent.changes)
             return "I couldn't find that one. Want me to list your reminders?"
         if confidence == "low":
             matches = h._find_similar(intent.target, pending)

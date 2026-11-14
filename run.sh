@@ -1,316 +1,261 @@
 #!/usr/bin/env bash
-# Run script for desk_buddy (pytoon live avatar + CLI generator).
-#
-# Usage:
-#   ./run.sh                        # live echo mode: type a line, avatar speaks it
-#   ./run.sh --chat [--fast] ...     # live chat mode (Ollama replies out loud)
-#   ./run.sh --cli --text "Hello"    # one-shot video render via pytoon_cli.py
-#   ./run.sh --setup                 # install deps only, don't run anything
-#   ./run.sh --help                  # this help (+ pytoon_live.py options)
-#
-# Any extra args (except --cli/--setup) are forwarded to pytoon_live.py.
-# With --cli, extra args are forwarded to pytoon_cli.py.
+# Desk Buddy - Run script
+# Creates virtual environment, installs dependencies, and starts the app
 
 set -euo pipefail
 
-cd "$(dirname "$0")"
+# Colors for output
+RED='\033[0;31m'
+GREEN='\033[0;32m'
+YELLOW='\033[1;33m'
+BLUE='\033[0;34m'
+NC='\033[0m' # No Color
 
-VENV_PY=".venv/bin/python"
-SYS_PY="${PYTHON:-python3}"
+PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+VENV_DIR="$PROJECT_DIR/.venv"
+REQUIREMENTS_FILE="$PROJECT_DIR/requirements.txt"
+REQUIREMENTS_HASH="$VENV_DIR/.requirements_hash"
 
-msg()  { printf '%s\n' "$*"; }
-warn() { printf 'warning: %s\n' "$*" >&2; }
-die()  { printf 'error: %s\n' "$*" >&2; exit 1; }
+echo -e "${BLUE}╔══════════════════════════════════════════╗${NC}"
+echo -e "${BLUE}║       Desk Buddy - Local Voice Assistant   ║${NC}"
+echo -e "${BLUE}╚══════════════════════════════════════════╝${NC}"
+echo
 
-usage() {
-  sed -n '2,13p' "$0" | sed 's/^# \?//'
-  echo
-  if [ "$MODE" = "cli" ]; then
-    echo "--- pytoon_cli.py options (CLI target) ---"
-    "$PY" -m desk_buddy.entrypoints.pytoon_cli --help
-  else
-    echo "--- pytoon_live.py options (default target) ---"
-    "$PY" -m desk_buddy.entrypoints.pytoon_live --help
-  fi
+# Function to compute hash of requirements.txt
+compute_hash() {
+    if [[ -f "$REQUIREMENTS_FILE" ]]; then
+        sha256sum "$REQUIREMENTS_FILE" | cut -d' ' -f1
+    else
+        echo ""
+    fi
 }
 
-# Resolve python: prefer project venv, fall back to system python3.
-if [ -x "$VENV_PY" ]; then
-  PY="$VENV_PY"
-else
-  command -v "$SYS_PY" >/dev/null 2>&1 || die "python3 not found. Install Python 3.10+ first."
-  PY="$SYS_PY"
-fi
-
-# Make the src/ package importable (desk_buddy.*)
-export PYTHONPATH="${PYTHONPATH:+$PYTHONPATH:}src"
-export PYTHONDONTWRITEBYTECODE=1
-
-setup_env() {
-  # 1. Create venv if missing.
-  if [ ! -x "$VENV_PY" ]; then
-    msg "Creating virtualenv (.venv)..."
-    "$SYS_PY" -m venv .venv
-    PY="$VENV_PY"
-  fi
-
-  # 2. Install Python deps.
-  if [ -f requirements.txt ]; then
-    msg "Installing requirements..."
-    "$PY" -m pip install --upgrade pip >/dev/null
-    "$PY" -m pip install -r requirements.txt
-  fi
-
-  # 3. Patch installed pytoon for moviepy 2.x (idempotent).
-  if [ -f patch_pytoon.py ]; then
-    msg "Patching pytoon for moviepy 2.x (if needed)..."
-    "$PY" patch_pytoon.py || warn "patch_pytoon.py failed; continuing anyway"
-  fi
-
-  mkdir -p .tmp
-
-  # 4. System dependency checks (warnings only — TTS falls back gracefully).
-  command -v ffmpeg >/dev/null 2>&1 || warn "ffmpeg not found; audio conversion will fail. Install it (sudo apt install ffmpeg)."
-  if [ "$(uname)" != "Darwin" ]; then
-    command -v espeak-ng >/dev/null 2>&1 || command -v espeak >/dev/null 2>&1 \
-      || warn "espeak-ng not found; offline TTS fallback unavailable (sudo apt install espeak-ng)."
-    command -v ffplay >/dev/null 2>&1 || command -v afplay >/dev/null 2>&1 \
-      || warn "no audio player found (needs ffplay from ffmpeg, or afplay on macOS)."
-  fi
+# Function to check if requirements have changed
+requirements_changed() {
+    local current_hash=$(compute_hash)
+    local stored_hash=""
+    
+    if [[ -f "$REQUIREMENTS_HASH" ]]; then
+        stored_hash=$(cat "$REQUIREMENTS_HASH")
+    fi
+    
+    [[ "$current_hash" != "$stored_hash" ]]
 }
 
-MODE="live"
-WANT_HELP=0
-ARGS=()
-INTERACTIVE=0
+# Function to update stored hash
+update_requirements_hash() {
+    mkdir -p "$VENV_DIR"
+    compute_hash > "$REQUIREMENTS_HASH"
+}
 
-# If no arguments provided, run in interactive mode
-if [ $# -eq 0 ]; then
-  INTERACTIVE=1
+# Check Python version
+PYTHON_VERSION=$(python3 --version 2>&1 | cut -d' ' -f2)
+PYTHON_MAJOR=$(echo "$PYTHON_VERSION" | cut -d'.' -f1)
+PYTHON_MINOR=$(echo "$PYTHON_VERSION" | cut -d'.' -f2)
+
+if [[ $PYTHON_MAJOR -lt 3 ]] || [[ $PYTHON_MAJOR -eq 3 && $PYTHON_MINOR -lt 10 ]]; then
+    echo -e "${RED}Error: Python 3.10+ required. Found: $PYTHON_VERSION${NC}"
+    exit 1
+fi
+
+echo -e "${GREEN}✓${NC} Python $PYTHON_VERSION"
+
+# Create virtual environment if it doesn't exist
+if [[ ! -d "$VENV_DIR" ]]; then
+    echo -e "${YELLOW}Creating virtual environment...${NC}"
+    python3 -m venv "$VENV_DIR"
+    echo -e "${GREEN}✓${NC} Virtual environment created"
+fi
+
+# Activate virtual environment
+source "$VENV_DIR/bin/activate"
+
+# Upgrade pip
+echo -e "${YELLOW}Upgrading pip...${NC}"
+pip install --upgrade pip -q
+
+# Install dependencies if requirements changed
+if requirements_changed; then
+    echo -e "${YELLOW}Installing/updating dependencies...${NC}"
+    pip install -r "$REQUIREMENTS_FILE"
+    update_requirements_hash
+    echo -e "${GREEN}✓${NC} Dependencies installed"
 else
-  for arg in "$@"; do
-    case "$arg" in
-      -h|--help) WANT_HELP=1 ;;
-      --setup)   MODE="setup" ;;
-      --cli)     MODE="cli" ;;
-      --chat)    ARGS+=("--chat") ;;
-      --fast)    ARGS+=("--fast") ;;
-      --non-interactive) INTERACTIVE=0 ;;
-      *)         ARGS+=("$arg") ;;
-    esac
-  done
+    echo -e "${GREEN}✓${NC} Dependencies up to date"
 fi
 
-# Interactive parameter selection
-if [ "$INTERACTIVE" -eq 1 ]; then
-  clear 2>/dev/null || true
-  echo "======================================"
-  echo "  Desk Buddy - Interactive Launcher"
-  echo "======================================"
-  echo
+# Check for Piper TTS model (warm, conversational Amy voice; lessac kept as fallback)
+PIPER_MODEL_DIR="$PROJECT_DIR/models/piper"
+PIPER_MODEL="$PIPER_MODEL_DIR/en_US-amy-medium.onnx"
+PIPER_CONFIG="$PIPER_MODEL_DIR/en_US-amy-medium.onnx.json"
 
-  # Mode selection
-  PS3="Select a mode [1-6]: "
-  COLUMNS=1
-  options=("Live Echo (type and avatar speaks)" "Live Chat (AI replies out loud)" "CLI Video (one-shot render)" "Setup only (install dependencies)" "Show help" "Quit")
-  select opt in "${options[@]}"; do
-    case "$REPLY" in
-      1)
-        MODE="live"
-        break
-        ;;
-      2)
-        MODE="live"
-        ARGS+=("--chat")
-        break
-        ;;
-      3)
-        MODE="cli"
-        break
-        ;;
-      4)
-        MODE="setup"
-        break
-        ;;
-      5)
-        usage
-        exit 0
-        ;;
-      6)
-        echo "Goodbye!"
-        exit 0
-        ;;
-      *)
-        echo "Invalid option. Please select 1-6."
-        ;;
-    esac
-  done
-  echo
-
-  # Mode-specific prompts
-  case "$MODE" in
-    live)
-      # Check if chat mode was selected
-      if [[ " ${ARGS[*]} " == *" --chat "* ]]; then
-        echo "--- Chat Mode Options ---"
-        read -r -p "Use fast mode? (shorter replies, faster on CPU) [y/N]: " fast_choice
-        if [[ "$fast_choice" =~ ^[Yy]$ ]]; then
-          ARGS+=("--fast")
-        fi
-
-        echo
-        # Pull available Ollama models
-        AVAILABLE_MODELS=()
-        if command -v ollama >/dev/null 2>&1; then
-          while IFS= read -r line; do
-            [ -z "$line" ] && continue
-            AVAILABLE_MODELS+=("$line")
-          done < <(ollama list 2>&1 | awk 'NR>1 {print $1}' | grep -v '^NAME$')
-        fi
-
-        if [ ${#AVAILABLE_MODELS[@]} -eq 0 ]; then
-          echo "No Ollama models detected or 'ollama' not found."
-          read -r -p "Enter model name manually (e.g. llama3.2:1b): " manual_model
-          if [ -n "$manual_model" ]; then
-            if command -v ollama >/dev/null 2>&1; then
-              echo "Pulling $manual_model..."
-              ollama pull "$manual_model" || warn "Failed to pull $manual_model; continuing anyway"
-            fi
-            ARGS+=("--ollama-model" "$manual_model")
-          fi
-        else
-          echo "Ensuring Ollama models are available (pulling if needed)..."
-          if command -v ollama >/dev/null 2>&1; then
-            for m in "${AVAILABLE_MODELS[@]}"; do
-              echo "  Pulling $m..."
-              ollama pull "$m" >/dev/null 2>&1 || true
-            done
-          fi
-
-          echo
-          echo "Available Ollama models on this system:"
-          for i in "${!AVAILABLE_MODELS[@]}"; do
-            echo "  $((i+1))) ${AVAILABLE_MODELS[$i]}"
-          done
-          echo "  $((i+2))) Enter custom model name"
-
-          read -r -p "Select model [1-$((i+2))] (default: 1): " model_choice
-          if [ -z "$model_choice" ] || [ "$model_choice" = "1" ]; then
-            selected="${AVAILABLE_MODELS[0]}"
-            if command -v ollama >/dev/null 2>&1; then
-              echo "Pulling $selected..."
-              ollama pull "$selected" >/dev/null 2>&1 || true
-            fi
-            ARGS+=("--ollama-model" "$selected")
-          elif [[ "$model_choice" =~ ^[0-9]+$ ]] && [ "$model_choice" -ge 2 ] && [ "$model_choice" -le $((i+1)) ]; then
-            idx=$((model_choice-1))
-            selected="${AVAILABLE_MODELS[$idx]}"
-            if command -v ollama >/dev/null 2>&1; then
-              echo "Pulling $selected..."
-              ollama pull "$selected" >/dev/null 2>&1 || true
-            fi
-            ARGS+=("--ollama-model" "$selected")
-          elif [[ "$model_choice" =~ ^[0-9]+$ ]] && [ "$model_choice" -eq $((i+2)) ]; then
-            read -r -p "Custom model name: " custom_model
-            if [ -n "$custom_model" ]; then
-              if command -v ollama >/dev/null 2>&1; then
-                echo "Pulling $custom_model..."
-                ollama pull "$custom_model" || warn "Failed to pull $custom_model; continuing anyway"
-              fi
-              ARGS+=("--ollama-model" "$custom_model")
-            fi
-          else
-            selected="${AVAILABLE_MODELS[0]}"
-            if command -v ollama >/dev/null 2>&1; then
-              echo "Pulling $selected..."
-              ollama pull "$selected" >/dev/null 2>&1 || true
-            fi
-            ARGS+=("--ollama-model" "$selected")
-          fi
-        fi
-
-        read -r -p "Reset chat memory? (starts fresh) [y/N]: " reset_choice
-        if [[ "$reset_choice" =~ ^[Yy]$ ]]; then
-          ARGS+=("--reset-memory")
-        fi
-        echo
-      else
-        echo "--- Live Echo Mode ---"
-        read -r -p "Optional text to speak on startup (leave empty to type interactively): " startup_text
-        if [ -n "$startup_text" ]; then
-          ARGS+=("$startup_text")
-        fi
-        echo
-      fi
-      ;;
-    cli)
-      echo "--- CLI Video Mode ---"
-      while true; do
-        read -r -p "Enter text to render as video (required): " cli_text
-        if [ -n "$cli_text" ]; then
-          ARGS+=("--text" "$cli_text")
-          break
-        else
-          echo "Text is required for CLI mode."
-        fi
-      done
-
-      read -r -p "Output filename (optional, e.g. output.mp4): " cli_out
-      if [ -n "$cli_out" ]; then
-        ARGS+=("--out" "$cli_out")
-      fi
-
-      read -r -p "Voice style (cube/forward/closeup)? [cube/forward/closeup/N]: " cli_style
-      case "$cli_style" in
-        cube|Cube) ARGS+=("--cube") ;;
-        forward|Forward) ARGS+=("--forward") ;;
-        closeup|Closeup) ARGS+=("--closeup") ;;
-      esac
-      echo
-      ;;
-  esac
-
-  echo "Starting with: Mode=$MODE Args=(${ARGS[*]-none})"
-  echo "======================================"
-  sleep 1
-fi
-
-if [ "$WANT_HELP" -eq 1 ] && [ "$MODE" != "setup" ] && [ ${#ARGS[@]} -eq 0 ]; then
-  usage; exit 0
-elif [ "$WANT_HELP" -eq 1 ]; then
-  ARGS+=("--help")  # e.g. ./run.sh --cli --help -> forward to the target script
-fi
-
-# Suppress macOS duplicate dylib warnings (SDL/FFmpeg from pygame/cv2 vs system)
-if [ "$(uname)" = "Darwin" ]; then
-  export DYLD_LIBRARY_PATH=""
-  if [ -d ".venv/lib/python3.13/site-packages/pygame/.dylibs" ]; then
-    export DYLD_LIBRARY_PATH=".venv/lib/python3.13/site-packages/pygame/.dylibs:$DYLD_LIBRARY_PATH"
-  fi
-  if [ -d ".venv/lib/python3.13/site-packages/cv2/.dylibs" ]; then
-    export DYLD_LIBRARY_PATH=".venv/lib/python3.13/site-packages/cv2/.dylibs:$DYLD_LIBRARY_PATH"
-  fi
-fi
-
-setup_env
-
-case "$MODE" in
-  setup)
-    msg "Setup complete. Run './run.sh' or './run.sh --chat --fast' to start."
-    ;;
-  cli)
-    [ -f src/desk_buddy/entrypoints/pytoon_cli.py ] || die "pytoon_cli.py not found in $(pwd)/src/desk_buddy"
-    if [ ${#ARGS[@]} -eq 0 ]; then
-      warn "no CLI args given; showing pytoon_cli.py --help"
-      exec "$PY" -m desk_buddy.entrypoints.pytoon_cli --help
+if [[ ! -f "$PIPER_MODEL" ]] || [[ ! -f "$PIPER_CONFIG" ]]; then
+    echo -e "${YELLOW}Piper TTS model not found. Downloading...${NC}"
+    mkdir -p "$PIPER_MODEL_DIR"
+    
+    # Download model and config
+    MODEL_URL="https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/amy/medium/en_US-amy-medium.onnx"
+    CONFIG_URL="https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/amy/medium/en_US-amy-medium.onnx.json"
+    
+    if command -v wget &> /dev/null; then
+        wget -q --show-progress -O "$PIPER_MODEL" "$MODEL_URL"
+        wget -q --show-progress -O "$PIPER_CONFIG" "$CONFIG_URL"
+    elif command -v curl &> /dev/null; then
+        curl -L -o "$PIPER_MODEL" "$MODEL_URL"
+        curl -L -o "$PIPER_CONFIG" "$CONFIG_URL"
+    else
+        echo -e "${RED}Error: wget or curl required to download Piper model${NC}"
+        exit 1
     fi
-    exec "$PY" -m desk_buddy.entrypoints.pytoon_cli "${ARGS[@]}"
-    ;;
-  live)
-    [ -f src/desk_buddy/entrypoints/pytoon_live.py ] || die "pytoon_live.py not found in $(pwd)/src/desk_buddy"
-    if [[ " ${ARGS[*]} " == *" --chat "* ]] && ! command -v ollama >/dev/null 2>&1; then
-      warn "ollama not found; --chat mode needs it (https://ollama.com). Continuing anyway."
+    
+    if [[ -f "$PIPER_MODEL" ]] && [[ -f "$PIPER_CONFIG" ]]; then
+        echo -e "${GREEN}✓${NC} Piper model downloaded"
+    else
+        echo -e "${RED}Failed to download Piper model${NC}"
+        exit 1
     fi
-    exec "$PY" -m desk_buddy.entrypoints.pytoon_live "${ARGS[@]}"
-    ;;
-esac
+else
+    echo -e "${GREEN}✓${NC} Piper model found"
+fi
+
+# Check for the object-detection models (fast local boxes for the camera).
+# YOLO26n ONNX is the default box model (static 640px input); the MediaPipe
+# EfficientDet file stays as an automatic fallback.
+DETECT_MODEL_DIR="$PROJECT_DIR/models/mediapipe"
+DETECT_MODEL="$DETECT_MODEL_DIR/efficientdet_lite0.tflite"
+YOLO_MODEL_DIR="$PROJECT_DIR/models/yolo"
+YOLO_MODEL="$YOLO_MODEL_DIR/yolo26n.onnx"
+
+if [[ ! -f "$YOLO_MODEL" ]]; then
+    echo -e "${YELLOW}YOLO26n detection model not found. Downloading (~10 MB)...${NC}"
+    mkdir -p "$YOLO_MODEL_DIR"
+
+    YOLO_URL="https://github.com/ultralytics/assets/releases/download/v8.4.0/yolo26n.onnx"
+
+    if command -v wget &> /dev/null; then
+        wget -q --show-progress -O "$YOLO_MODEL" "$YOLO_URL" || rm -f "$YOLO_MODEL"
+    elif command -v curl &> /dev/null; then
+        curl -L -o "$YOLO_MODEL" "$YOLO_URL" || rm -f "$YOLO_MODEL"
+    else
+        echo -e "${YELLOW}Warning: wget or curl required to download the detection model${NC}"
+    fi
+
+    if [[ -f "$YOLO_MODEL" ]]; then
+        echo -e "${GREEN}✓${NC} YOLO26n detection model downloaded"
+    else
+        echo -e "${YELLOW}Warning: YOLO26n unavailable; will fall back to EfficientDet${NC}"
+    fi
+else
+    echo -e "${GREEN}✓${NC} YOLO26n detection model found"
+fi
+
+if [[ ! -f "$DETECT_MODEL" ]]; then
+    echo -e "${YELLOW}EfficientDet fallback model not found. Downloading (~4.5 MB)...${NC}"
+    mkdir -p "$DETECT_MODEL_DIR"
+
+    DETECT_URL="https://storage.googleapis.com/mediapipe-models/object_detector/efficientdet_lite0/float16/1/efficientdet_lite0.tflite"
+
+    if command -v wget &> /dev/null; then
+        wget -q --show-progress -O "$DETECT_MODEL" "$DETECT_URL" || rm -f "$DETECT_MODEL"
+    elif command -v curl &> /dev/null; then
+        curl -L -o "$DETECT_MODEL" "$DETECT_URL" || rm -f "$DETECT_MODEL"
+    else
+        echo -e "${YELLOW}Warning: wget or curl required to download the object-detection model${NC}"
+    fi
+
+    if [[ -f "$DETECT_MODEL" ]]; then
+        echo -e "${GREEN}✓${NC} EfficientDet fallback model downloaded"
+    else
+        echo -e "${YELLOW}Warning: object-detection model unavailable; live boxes disabled${NC}"
+    fi
+else
+    echo -e "${GREEN}✓${NC} EfficientDet fallback model found"
+fi
+
+# Check for GGUF model if enabled
+if grep -q "use_gguf.*true" "$PROJECT_DIR/config.yaml" 2>/dev/null; then
+    GGUF_DIR="$PROJECT_DIR/models/gguf"
+    GGUF_MODEL="$GGUF_DIR/MiniCPM5-1B-Q4_K_M.gguf"
+    
+    if [[ ! -f "$GGUF_MODEL" ]]; then
+        echo -e "${YELLOW}GGUF model not found. Downloading...${NC}"
+        mkdir -p "$GGUF_DIR"
+        
+        GGUF_URL="https://huggingface.co/openbmb/MiniCPM5-1B-GGUF/resolve/main/MiniCPM5-1B-Q4_K_M.gguf"
+        
+        if command -v wget &> /dev/null; then
+            wget -q --show-progress -O "$GGUF_MODEL" "$GGUF_URL"
+        elif command -v curl &> /dev/null; then
+            curl -L -o "$GGUF_MODEL" "$GGUF_URL"
+        else
+            echo -e "${RED}Error: wget or curl required to download GGUF model${NC}"
+            exit 1
+        fi
+        
+        if [[ -f "$GGUF_MODEL" ]]; then
+            echo -e "${GREEN}✓${NC} GGUF model downloaded"
+        else
+            echo -e "${YELLOW}Warning: Failed to download GGUF model, will use transformers${NC}"
+        fi
+    else
+        echo -e "${GREEN}✓${NC} GGUF model found"
+    fi
+fi
+
+# Everything runs locally through Ollama. Conversation and general questions
+# use Qwen3.5:4B; the small models below handle JSON/intent work and act as an
+# automatic fallback chain.
+if command -v ollama &> /dev/null; then
+    CHAT_MODEL=$(grep -E "^  ollama_model:" "$PROJECT_DIR/config.yaml" 2>/dev/null | sed -E 's/.*"([^"]+)".*/\1/')
+    CHAT_MODEL=${CHAT_MODEL:-qwen3.5:4b}
+    FAST_MODEL=$(grep -E "^  fast_model:" "$PROJECT_DIR/config.yaml" 2>/dev/null | sed -E 's/.*"([^"]+)".*/\1/')
+    FAST_MODEL=${FAST_MODEL:-llama3.2:1b-instruct-q4_K_M}
+
+    # Read the YAML list under `fallback_models:`.
+    mapfile -t FALLBACK_MODELS < <(
+        awk '
+            /^  fallback_models:/ {flag=1; next}
+            flag && /^  [[:alnum:]_]+:/ {flag=0}
+            flag && /^[[:space:]]*-/ {
+                sub(/^[[:space:]]*-[[:space:]]*/, "")
+                gsub(/"/, "")
+                print
+            }
+        ' "$PROJECT_DIR/config.yaml" 2>/dev/null
+    )
+
+    PULLED=" "
+    for MODEL in "$CHAT_MODEL" "$FAST_MODEL" "${FALLBACK_MODELS[@]}"; do
+        [[ -z "$MODEL" || "$MODEL" == *":cloud"* ]] && continue
+        [[ "$PULLED" == *" $MODEL "* ]] && continue
+        PULLED="$PULLED$MODEL "
+        if ollama list 2>/dev/null | grep -q "$MODEL"; then
+            echo -e "${GREEN}✓${NC} Local model $MODEL found"
+        else
+            echo -e "${YELLOW}Pulling local model $MODEL (one-time)...${NC}"
+            ollama pull "$MODEL" || echo -e "${YELLOW}Warning: could not pull $MODEL${NC}"
+        fi
+    done
+fi
+
+# Create data directory
+mkdir -p "$PROJECT_DIR/data"
+
+# Print startup info
+echo
+echo -e "${BLUE}Starting Desk Buddy...${NC}"
+echo -e "${YELLOW}Commands:${NC}"
+echo "  - 'Remind me to call Mom at 3 PM'"
+echo "  - 'Add a task to buy milk'"
+echo "  - 'What are my reminders?'"
+echo "  - 'Delete the reminder about Mom'"
+echo "  - Press Ctrl+C to quit"
+echo
+
+# Run the application
+cd "$PROJECT_DIR"
+if [[ "${1:-}" == "--cli" ]]; then
+    python -m desk_buddy.main
+else
+    python desk_buddy_gui.py
+fi

@@ -15,7 +15,14 @@ from desk_buddy.db.reminders import get_db
 from desk_buddy.db.handler import get_reminder_handler
 from desk_buddy.db.agents import NOT_A_COMMAND
 from desk_buddy.tools.websearch import get_search
+from desk_buddy.tools.web_tools import WebToolExecutor
+from desk_buddy.photos.commands import PhotoCommandRouter, looks_like_photo_request
+from desk_buddy.photos.store import get_photo_store
+from desk_buddy.photos.tools import PhotoToolExecutor
 from desk_buddy.scheduler.reminder_scheduler import ReminderScheduler, get_scheduler, stop_scheduler
+from desk_buddy.tools.runner import ToolRunner, summarize_tool_result
+from desk_buddy.tools.camera_tools import CameraToolExecutor, DefaultCameraHost, get_camera_tools
+from desk_buddy.models.manager import get_model_manager
 from desk_buddy.utils.config import config
 from desk_buddy.utils.logging import state_logger, logger, setup_logging
 
@@ -86,6 +93,19 @@ def confused_response() -> str:
     return random.choice(_CONFUSED_PHRASES)
 
 
+# End of a spoken sentence, used to start TTS before the LLM has finished.
+_SENTENCE_END_RE = re.compile(r'[.!?](?=\s|$)')
+_MIN_SPOKEN_CHUNK_CHARS = 8
+
+
+def _last_sentence_cut(text: str) -> int:
+    """Index just past the last complete sentence in ``text`` (0 if none)."""
+    cut = 0
+    for m in _SENTENCE_END_RE.finditer(text):
+        cut = m.end()
+    return cut if cut >= _MIN_SPOKEN_CHUNK_CHARS else 0
+
+
 # Phrases used for sound-alike repair of garbled transcripts.
 _KNOWN_COMMAND_PHRASES = [
     "what are my reminders?",
@@ -119,6 +139,55 @@ class DeskBuddy:
         self._ui_callback = ui_callback
         self._history: list[tuple[str, str]] = []
 
+        # Photo storage + the safe tool system the LLM can call.  The GUI
+        # replaces the adapter with one that can open the preview and display
+        # photos; the headless adapter is used by the CLI and by tests.
+        self.photo_store = None
+        self.photo_tools: Optional[PhotoToolExecutor] = None
+        self.photo_router: Optional[PhotoCommandRouter] = None
+        self.web_tools: Optional[WebToolExecutor] = None
+        self.tool_runner: Optional[ToolRunner] = None
+        self.camera_tools: Optional[CameraToolExecutor] = None
+        try:
+            self.web_tools = WebToolExecutor(self.search)
+        except Exception as exc:
+            logger.warning("Web tools are unavailable: %s", exc)
+        try:
+            self.camera_tools = get_camera_tools()
+        except Exception as exc:
+            logger.warning("Camera tools are unavailable: %s", exc)
+        try:
+            self.photo_store = get_photo_store()
+            self.photo_tools = PhotoToolExecutor(store=self.photo_store)
+            self.photo_router = PhotoCommandRouter(self.photo_tools)
+        except Exception as exc:
+            logger.error("Photo management is unavailable: %s", exc)
+        if (
+            self.photo_tools is not None
+            or self.web_tools is not None
+            or self.camera_tools is not None
+        ):
+            try:
+                self.tool_runner = ToolRunner(
+                    self.llm,
+                    self.photo_tools,
+                    web_executor=self.web_tools,
+                    camera_executor=self.camera_tools,
+                )
+            except Exception as exc:
+                logger.error("LLM tool loop is unavailable: %s", exc)
+
+        # Last user message that could not be answered because every AI
+        # provider was down, so the UI can offer a Retry button.
+        self._last_failed_text: Optional[str] = None
+        self._last_failed_stream = False
+
+        # Optional callable installed by the GUI. It receives each cleaned
+        # utterance and returns a response when the text is a camera command
+        # (open/close/take picture/what do you see/...). Returning None lets
+        # the normal reminder/chat path handle the text.
+        self.camera_command_handler: Optional[Callable[[str], Optional[str]]] = None
+
         # Scheduler callback
         self.scheduler = get_scheduler(on_reminder_due=self._on_reminder_due, db=self.db)
 
@@ -126,11 +195,17 @@ class DeskBuddy:
         self._awaiting_clarification = False
         self._clarification_context: Optional[dict] = None
 
+        # Streaming turn state: when True, LLM replies are spoken sentence by
+        # sentence as they stream in instead of waiting for the full text.
+        self._stream_speech_for_turn = False
+        self._streamed_speech_used = False
+
     def _emit(self, event: str, payload: Optional[str] = None) -> None:
         """Notify the UI (GUI or CLI) about loop events."""
-        if self._ui_callback is not None:
+        callback = getattr(self, '_ui_callback', None)
+        if callback is not None:
             try:
-                self._ui_callback(event, payload)
+                callback(event, payload)
             except Exception:
                 pass
             return
@@ -184,15 +259,15 @@ class DeskBuddy:
             self.audio.stop()
             logger.info("Audio device OK")
 
-        # Initialize STT
+        # STT initialization (needed for the Start Listening button).
         logger.info("Initializing STT...")
         if not self.stt.initialize():
             logger.warning("STT initialization failed. Voice input won't work.")
 
-        # Initialize LLM
-        logger.info("Initializing LLM...")
-        if not self.llm.initialize():
-            logger.warning("LLM initialization failed. Running in fallback mode.")
+        # The conversation LLM is deliberately not initialized or warmed here.
+        # Ollama loads it on the first real request, and the central model
+        # manager tracks that use, so startup never holds Qwen in RAM.
+        logger.info("LLM will load on first use")
 
         # Initialize TTS
         logger.info("Initializing TTS...")
@@ -234,14 +309,24 @@ class DeskBuddy:
                 # TRANSCRIBE
                 self._emit('transcribing')
                 state_logger.set_state('TRANSCRIBING')
-                t_stt = time.monotonic()
-                text, confidence = self.stt.transcribe(audio)
-                logger.info(f"STT took {time.monotonic() - t_stt:.1f}s")
+                
+                # Check if STT is available; if not, use empty text
+                if not self.stt.is_available():
+                    text = ""
+                    confidence = 1.0
+                else:
+                    t_stt = time.monotonic()
+                    text, confidence = self.stt.transcribe(audio)
+                    logger.info(f"STT took {time.monotonic() - t_stt:.1f}s")
 
                 if text is None or not text.strip():
                     self._emit('input', '')
                     self._speak("Sorry, I didn't catch that.")
                     continue
+
+                # Voice turn: allow sentence-streamed speech (reset per turn).
+                self._stream_speech_for_turn = True
+                self._streamed_speech_used = False
 
                 # Naming / one-time answers are short ("gym", "yes") and often
                 # low-confidence — route them to the pending flow instead of
@@ -251,11 +336,12 @@ class DeskBuddy:
                     self._emit('thinking')
                     state_logger.set_state('THINKING')
                     t_think = time.monotonic()
-                    response = self._process_text(text.strip(), confidence)
+                    response = self._process_text(text.strip(), confidence,
+                                                  stream_speech=True)
                     logger.info(f"Think+speak-prep took {time.monotonic() - t_think:.1f}s")
                     if response:
                         self._emit('output', response)
-                        self._speak(response)
+                        self._speak_if_needed(response)
                     time.sleep(config.get('audio', 'cooldown_ms', 300) / 1000.0)
                     continue
 
@@ -263,12 +349,13 @@ class DeskBuddy:
                     self._emit('input', text.strip())
                     repaired = self._repair_garbled_text(text.strip(), confidence)
                     if repaired:
-                        response = self._process_text(repaired, confidence)
+                        response = self._process_text(repaired, confidence,
+                                                      stream_speech=True)
                     else:
                         response = confused_response()
                     if response:
                         self._emit('output', response)
-                        self._speak(response)
+                        self._speak_if_needed(response)
                     time.sleep(config.get('audio', 'cooldown_ms', 300) / 1000.0)
                     continue
 
@@ -278,13 +365,14 @@ class DeskBuddy:
                 self._emit('thinking')
                 state_logger.set_state('THINKING')
                 t_think = time.monotonic()
-                response = self._process_text(text.strip(), confidence)
+                response = self._process_text(text.strip(), confidence,
+                                              stream_speech=True)
                 logger.info(f"Think+speak-prep took {time.monotonic() - t_think:.1f}s")
 
                 # SPEAK
                 if response:
                     self._emit('output', response)
-                    self._speak(response)
+                    self._speak_if_needed(response)
 
                 # COOLDOWN before next listen
                 time.sleep(config.get('audio', 'cooldown_ms', 300) / 1000.0)
@@ -299,9 +387,47 @@ class DeskBuddy:
 
         self.stop()
 
-    def _process_text(self, text: str, confidence: float = 1.0) -> str:
-        """Classify one utterance, then act accordingly."""
+    def _process_text(self, text: str, confidence: float = 1.0,
+                      stream_speech: bool = False) -> str:
+        """Classify one utterance, then act accordingly.
+
+        ``stream_speech`` is set for voice turns: the chat path then speaks
+        sentences while the LLM is still generating. Typed input leaves it
+        off so typed replies are never spoken aloud.
+        """
+        self._stream_speech_for_turn = bool(stream_speech)
+        self._streamed_speech_used = False
         cleaned = text.strip()
+
+        # Camera commands are explicit tools owned by the GUI. Handle them
+        # before reminder/clarification state so "open camera" always works.
+        camera_handler = getattr(self, 'camera_command_handler', None)
+        if camera_handler is not None:
+            try:
+                camera_response = camera_handler(cleaned)
+            except Exception as e:
+                logger.error(f"Camera command handler failed: {e}")
+                camera_response = None
+            if camera_response is not None:
+                return camera_response
+
+        # Explicit web searches take priority over loose photo keywords:
+        # "search the web for pictures of cats" is not a gallery request.
+        # Fresh-fact questions are handled later, after reminder routing.
+        if self._is_search_command(cleaned):
+            web_response = self._handle_web_request(cleaned, 'question')
+            if web_response is not None:
+                self._remember(cleaned, web_response)
+                return web_response
+
+        # Photos and camera tools.  The LLM picks the tool when a tool-capable
+        # provider is available; the deterministic router keeps the same
+        # features working when every provider is down.  Destructive actions
+        # can only be confirmed by a later explicit user message.
+        photo_response = self._handle_photo_request(cleaned)
+        if photo_response is not None:
+            return photo_response
+
         # Check if awaiting clarification
         if self._awaiting_clarification and self._clarification_context:
             return self._handle_clarification(cleaned)
@@ -415,17 +541,291 @@ class DeskBuddy:
             # Unknown reminder phrasing ("that task was hard") falls through
             # to normal chat below.
 
-        # Conversation or general question — but web searches go to SearXNG
-        # FIRST so the chat LLM never has to invent fresh facts.
-        if self._is_search_command(cleaned):
-            response = self._search_and_answer(cleaned)
-            self._remember(cleaned, response)
-            return response
+        # Let the model use the web when the user explicitly asks for a search
+        # or the question depends on current/external facts. The tool path
+        # returns structured results; the deterministic SearXNG answer below
+        # remains the fallback when no tool-capable LLM is available.
+        web_response = self._handle_web_request(cleaned, intent)
+        if web_response is not None:
+            self._remember(cleaned, web_response)
+            return web_response
 
         # conversation or general question
         response = self._chat_with_llm(cleaned, intent)
         self._remember(cleaned, response)
         return response
+
+    # --- Photos and LLM tools -------------------------------------------
+
+    def _handle_photo_request(self, text: str) -> Optional[str]:
+        """Route a photo/camera request through the safe tool system.
+
+        Returns a response string, or ``None`` when the text is not a photo
+        request.  The LLM is the primary interpreter; the deterministic router
+        is only a fallback when no tool-capable provider is available.
+        """
+        photo_tools = getattr(self, 'photo_tools', None)
+        photo_router = getattr(self, 'photo_router', None)
+        tool_runner = getattr(self, 'tool_runner', None)
+        if tool_runner is None:
+            return None
+
+        # A new user message is the only thing that can confirm a destructive
+        # operation.  Check this even when the text does not mention photos
+        # ("yes", "go ahead").
+        if (photo_tools is not None
+                and photo_tools.confirmations.current() is not None):
+            photo_tools.begin_turn(text)
+            confirmation = photo_tools.handle_confirmation_text(text)
+            if confirmation is not None:
+                self._remember(text, confirmation)
+                return confirmation
+
+        if not (looks_like_photo_request(text)
+                or self._looks_like_visual_request(text)):
+            return None
+
+        # Primary path: the LLM chooses a tool and uses its real result.
+        llm = getattr(self, 'llm', None)
+        if tool_runner is not None and llm is not None and llm.is_available():
+            try:
+                result = tool_runner.run(
+                    text,
+                    self._tool_messages(text),
+                    system_prompt=self._tool_system_prompt(),
+                )
+            except Exception as exc:
+                logger.error("Photo tool run failed: %s", exc)
+                result = None
+
+            if result is not None:
+                if result.ok:
+                    reply = (result.text or "").strip()
+                    if reply:
+                        self._last_failed_text = None
+                        self._remember(text, reply)
+                        return reply
+                    if result.used_tools:
+                        # Tools ran successfully but the model returned no
+                        # prose and no summariser matched.  Never re-run the
+                        # action through the fallback router.
+                        reply = "Done."
+                        self._last_failed_text = None
+                        self._remember(text, reply)
+                        return reply
+                elif result.used_tools:
+                    # Some tools already ran.  Never repeat them through the
+                    # fallback router; report exactly where we stopped.
+                    reply = (
+                        "I completed some steps but couldn't finish safely. "
+                        + (result.error or "Please try again.")
+                    )
+                    self._remember(text, reply)
+                    return reply
+                else:
+                    logger.warning(
+                        "LLM photo tools unavailable; using deterministic "
+                        "fallback: %s", result.error,
+                    )
+
+        # Safe deterministic fallback (also used when no provider can call
+        # tools).  It calls the same validated application functions.
+        fallback = (
+            photo_router.handle(text) if photo_router is not None else None
+        )
+        if fallback is not None:
+            self._last_failed_text = None
+            self._remember(text, fallback)
+            return fallback
+
+        # Camera questions ("can you find my phone?") do not need an LLM:
+        # the same validated camera tools can answer them directly.  This is
+        # also what makes them work when every provider is down.
+        camera_fallback = self._camera_fallback(text)
+        if camera_fallback is not None:
+            self._last_failed_text = None
+            self._remember(text, camera_fallback)
+            return camera_fallback
+
+        message = self._provider_unavailable_message()
+        self._note_provider_failure(text)
+        self._remember(text, message)
+        return message
+
+    # --- Live camera questions ------------------------------------------
+    _VISUAL_REQUEST_RE = re.compile(
+        r"\b(?:can|could|do|did)\s+you\s+(?:see|spot|find|locate)\b"
+        r"|\b(?:find|locate|look\s+for|search\s+for)\b"
+        r"|\bwhere(?:'s|’s|\s+is|\s+are)\b"
+        r"|\bdo\s+you\s+see\b"
+        r"|\bis\s+there\b"
+        r"|\bwhat(?:'s|’s|\s+is|\s+are)\b.*"
+        r"\b(?:see|seeing|in\s+front|looking\s+at|room|desk|view)\b"
+        r"|\bdescribe\s+(?:the\s+)?(?:scene|room|view)\b"
+        r"|\bhow\s+many\b.*\b(?:see|there|detected)\b",
+        flags=re.IGNORECASE,
+    )
+    _VISUAL_EXCLUDE_RE = re.compile(
+        r"\b(remind|reminder|reminders|task|tasks|todo|to-do|"
+        r"photo|photos|picture|pictures|pic|pics|image|images|gallery|"
+        r"web|online|internet|google|email|file|files|folder|"
+        r"calendar|schedule|message|messages)\b",
+        flags=re.IGNORECASE,
+    )
+
+    def _looks_like_visual_request(self, text: str) -> bool:
+        """Whether the user is asking about what the camera can see."""
+        lowered = (text or "").lower()
+        if not lowered.strip():
+            return False
+        if self._is_search_command(text):
+            return False
+        if self._VISUAL_EXCLUDE_RE.search(lowered):
+            return False
+        return self._VISUAL_REQUEST_RE.search(lowered) is not None
+
+    @staticmethod
+    def _extract_camera_object(text: str) -> str:
+        """Pull the object name out of a "find my phone" style request."""
+        cleaned = re.sub(r"\s+", " ", (text or "").strip())
+        patterns = (
+            r"\b(?:find|locate|look\s+for|search\s+for)\s+"
+            r"(?:my|the|a|an|your|our)?\s*(.+?)(?:\s+(?:in|on|at|near|around)"
+            r"\b.*)?[?.!]*$",
+            r"\bwhere(?:'s|’s|\s+is|\s+are)\s+"
+            r"(?:my|the|a|an|your|our)?\s*(.+?)[?.!]*$",
+            r"\b(?:do|could|can)\s+you\s+see\s+"
+            r"(?:my|the|a|an|your|our)?\s*(.+?)[?.!]*$",
+            r"\bis\s+there\s+(?:a|an|my|the|your)\s*(.+?)[?.!]*$",
+        )
+        for pattern in patterns:
+            match = re.search(pattern, cleaned, flags=re.IGNORECASE)
+            if not match:
+                continue
+            value = match.group(1).strip(" ,.!?")
+            value = re.sub(
+                r"\b(?:please|right now|now|for me|in the room|in my room)\b",
+                "", value, flags=re.IGNORECASE,
+            ).strip(" ,.!?")
+            if value:
+                return value
+        return ""
+
+    def _camera_fallback(self, text: str) -> Optional[str]:
+        """Answer a camera question with the camera tools, without the LLM."""
+        tools = getattr(self, "camera_tools", None)
+        if tools is None:
+            return None
+        lowered = (text or "").lower()
+
+        if re.search(r"\bcamera\b.*\b(status|running|on|off)\b"
+                     r"|\b(status|running)\b.*\bcamera\b", lowered):
+            result = tools.execute("get_camera_status", {})
+            return str(result.get("message") or "")
+
+        if re.search(r"\b(open|start|turn\s+on)\b.*\bcamera\b", lowered):
+            result = tools.execute("open_camera", {})
+            return str(result.get("message") or "")
+        if re.search(r"\b(close|stop|turn\s+off)\b.*\bcamera\b", lowered):
+            result = tools.execute("close_camera", {})
+            return str(result.get("message") or "")
+
+        wants_scene = bool(re.search(
+            r"\b(what|who)\b.*\b(see|looking\s+at|in\s+front)\b"
+            r"|\bdescribe\s+(?:the\s+)?(?:scene|room|view)\b",
+            lowered,
+        ))
+        if wants_scene:
+            result = tools.execute("get_camera_snapshot", {})
+            return str(result.get("message") or "")
+
+        obj = self._extract_camera_object(text)
+        if not obj:
+            return None
+        result = tools.execute(
+            "find_objects_in_camera",
+            {"object": obj, "attempts": int(config.get(
+                "vision", "search_attempts", 3))},
+        )
+        return str(result.get("message") or "")
+
+    def _tool_messages(self, text: str) -> list:
+        """Conversation history for the tool loop (one message list)."""
+        messages: list[dict] = []
+        for user, assistant in self._history[-3:]:
+            if user:
+                messages.append({"role": "user", "content": user})
+            if assistant:
+                messages.append({"role": "assistant", "content": assistant})
+        messages.append({"role": "user", "content": text})
+        return messages
+
+    def _tool_system_prompt(self) -> str:
+        now = datetime.now().strftime("%A, %B %d, %Y at %I:%M %p")
+        count = 0
+        try:
+            store = getattr(self, 'photo_store', None)
+            if store is not None:
+                count = store.count()
+        except Exception:
+            pass
+        return (
+            "You are Desk Buddy, a warm, concise desk companion. You can "
+            "control the camera, look at live frames and manage the user's "
+            "captured photos through the provided tools. Use "
+            "get_camera_snapshot whenever you need to see the desk. Use "
+            "find_objects_in_camera for questions like 'can you find my "
+            "phone?'; it searches several newer frames and reports an "
+            "approximate position. The detector only knows the 80 COCO "
+            "categories, so never invent an identification: if a result is "
+            "unsupported or uncertain, say so and ask the user to move the "
+            "object closer or improve the lighting. Report only objects in "
+            "the structured result or image. You can also use web_search and "
+            "fetch_webpage for current or external facts. Always call a tool "
+            "when the user asks for an action; never claim a photo was taken, "
+            "shown or deleted without a successful tool result. Only photos "
+            "inside captured_photos can be managed. Deleting all photos or a "
+            "large group requires the confirmation tool first; do not delete "
+            "anything until the user explicitly confirms. If the target photo "
+            "is unclear, ask which one. Keep replies to 1-3 short spoken "
+            "sentences with no markdown. "
+            f"Current time: {now}. Captured photos: {count}."
+        )
+
+    def _provider_unavailable_message(self) -> str:
+        llm = getattr(self, 'llm', None)
+        detail = (getattr(llm, "last_error_summary", "") or "").strip()
+        message = (
+            "I couldn't reach any AI provider right now, so I didn't do that. "
+            "Check the Providers tab or your connection, then press Retry."
+        )
+        if detail:
+            message += f" Last error: {detail}"
+        return message
+
+    def _note_provider_failure(self, text: str) -> None:
+        self._last_failed_text = text
+        self._last_failed_stream = bool(
+            getattr(self, '_stream_speech_for_turn', False)
+        )
+        self._emit('provider_unavailable', self._provider_unavailable_message())
+
+    def retry_last_request(self, stream_speech: bool = False) -> Optional[str]:
+        """Re-run the last request that failed because all providers were down."""
+        text = getattr(self, '_last_failed_text', None)
+        if not text:
+            return None
+        # A manual retry should not be blocked by an expired cooldown.
+        llm = getattr(self, 'llm', None)
+        try:
+            llm.provider_manager.clear_cooldowns()
+        except Exception:
+            pass
+        try:
+            llm.last_error_summary = ""
+        except Exception:
+            pass
+        return self._process_text(text, confidence=1.0, stream_speech=stream_speech)
 
     # --- Web search (local SearXNG) -------------------------------------
 
@@ -471,6 +871,87 @@ class DeskBuddy:
         query = self._SEARCH_TRIGGER_RE.sub(' ', query)
         query = re.sub(r'^(do|run|perform)\s+a\s+', '', query, flags=re.IGNORECASE)
         return re.sub(r'\s+', ' ', query).strip(' ?.,!')
+
+    # Questions that usually depend on fresh, external facts. These are sent
+    # through the web tools even when the user did not say "search" explicitly.
+    _FRESH_INFO_RE = re.compile(
+        r"\b(news|headlines?|weather|forecast|temperature|rain|snow|"
+        r"latest|current|currently|recent|recently|right now|"
+        r"price|cost|stock|shares?|market|exchange rate|"
+        r"score|scores|match|election|winner|"
+        r"release date|released|new version|"
+        r"who won|what happened|how much (?:is|does|are))\b",
+        flags=re.IGNORECASE,
+    )
+
+    def _web_system_prompt(self) -> str:
+        """Compact prompt for turns that should use the live web tools."""
+        now = datetime.now().strftime("%A, %B %d, %Y at %I:%M %p")
+        return (
+            "You are Desk Buddy. You have two live web tools: web_search and "
+            "fetch_webpage. Use web_search for current events, prices, "
+            "weather, releases, or anything that may have changed. If a "
+            "snippet is not enough, call fetch_webpage on the most promising "
+            "URL before answering. Base the answer only on the tool results; "
+            "never invent facts, dates, numbers, or URLs. Give a direct 1-3 "
+            "sentence spoken answer with no markdown or lists, and name the "
+            "source when it helps. If the tools fail, say you couldn't reach "
+            f"the web. Current time: {now}."
+        )
+
+    def _handle_web_request(self, text: str,
+                            intent: str = 'conversation') -> Optional[str]:
+        """Answer search and current-fact requests with the structured web tools.
+
+        The LLM chooses ``web_search`` / ``fetch_webpage`` and answers from
+        their structured results. When no tool-capable model is available, or
+        the model declines to call a tool, the deterministic SearXNG answer is
+        used instead so the user still gets a real result rather than a guess.
+        """
+        explicit = self._is_search_command(text)
+        fresh_fact = (
+            intent == 'question'
+            and self._FRESH_INFO_RE.search(text) is not None
+        )
+        if not explicit and not fresh_fact:
+            return None
+
+        if explicit and not self._extract_search_query(text):
+            return "What should I search for?"
+
+        runner = getattr(self, 'tool_runner', None)
+        llm = getattr(self, 'llm', None)
+        web_tools = getattr(self, 'web_tools', None)
+        if (
+            runner is not None
+            and web_tools is not None
+            and llm is not None
+            and llm.is_available()
+        ):
+            try:
+                result = runner.run(
+                    text,
+                    self._tool_messages(text),
+                    system_prompt=self._web_system_prompt(),
+                    include_photos=False,
+                    include_web=True,
+                )
+            except Exception as exc:
+                logger.error("Web tool run failed: %s", exc)
+                result = None
+
+            if result is not None and result.ok and result.used_tools:
+                answer = (result.text or "").strip()
+                if answer:
+                    self._last_failed_text = None
+                    return answer
+            if result is not None and result.used_tools:
+                logger.warning(
+                    "Web tool run did not finish cleanly: %s", result.error
+                )
+
+        # Deterministic fallback: still answer from real search results.
+        return self._search_and_answer(text)
 
     def _search_and_answer(self, text: str) -> str:
         """Run the query through SearXNG and speak a short answer."""
@@ -605,7 +1086,9 @@ class DeskBuddy:
             'what are my reminders', "what's on my list", 'whats on my list',
             'what is on my list', 'show my list',
             'when is my', 'what time is my',
-            'snooze', 'clear finished', 'clear completed',
+            'snooze', 'clear finished', 'clear completed', 'clear all',
+            'remove all', 'delete all', 'delete everything', 'remove everything',
+            'clear everything', 'erase all', 'drop all',
             'show my reminders', 'list my reminders', 'list my tasks',
             'any reminders', 'any tasks',
             "what's due", 'whats due', 'what is due', 'due tomorrow',
@@ -629,12 +1112,16 @@ class DeskBuddy:
             return True
         if re.search(r'\b(change|update|move)\b.*\bto\b', lowered):
             return True
+        if re.search(r'\b(delete|remove|cancel|clear|erase|drop)\b.*\b(all|everything|entire)\b', lowered):
+            return True
         return False
 
     def _chat_with_llm(self, text: str, intent: str = 'conversation') -> str:
         """Get response from LLM for general conversation."""
         if not self.llm.is_available():
-            return "My language model isn't available right now."
+            message = self._provider_unavailable_message()
+            self._note_provider_failure(text)
+            return message
 
         self._emit('sending_llm')
         now = datetime.now().strftime("%A, %B %d, %Y at %I:%M %p")
@@ -647,13 +1134,13 @@ class DeskBuddy:
             pending = []
         if pending:
             task_lines = []
-            for r in pending[:10]:
+            for r in pending[:6]:
                 line = f"- {r.title} ({r.kind})"
                 if r.due_at:
                     line += f" due {r.due_at}"
                 task_lines.append(line)
-            if len(pending) > 10:
-                task_lines.append(f"(+{len(pending) - 10} more)")
+            if len(pending) > 6:
+                task_lines.append(f"(+{len(pending) - 6} more)")
             task_list = "\n".join(task_lines)
         else:
             task_list = "(none)"
@@ -663,37 +1150,87 @@ class DeskBuddy:
         else:
             history = "(none)"
 
-        # Kept compact on purpose: long system prompts slow every turn on Pi CPU.
-        # Persona tuned to sound like a real person talking, not reading answers.
+        # Kept compact on purpose: on Pi CPU every prompt token adds prefill
+        # time (~200-300 tok/s), and the first spoken sentence waits for it.
         system_prompt = (
-            "You are Desk Buddy, the user's warm, funny desk companion — a close "
-            "friend who happens to live on their desk, not a customer-service bot. "
-            "HOW YOU TALK: always use contractions (I'm, you're, that's, gonna), "
-            "react to how they feel before giving facts (tired? be gentle; excited? "
-            "match their energy), vary every reply so nothing sounds scripted, and "
-            "let a little dry humor or playfulness slip in when it fits. Talk WITH "
-            "them, not AT them — ask a quick follow-up when it feels natural. "
-            "HARD RULES: 1-3 short sentences only, everything is spoken aloud so no "
-            "markdown, lists, emojis, or symbols. Never repeat their question back. "
-            "Never open with 'Great question', 'Sure, I can help', 'As an AI', or "
-            "any throat-clearing — just dive in like a person would. Say times and "
-            "numbers conversationally ('half past three', not '15:30'). If you don't "
-            "know, say so honestly and briefly, maybe with a light joke. "
-            "You can also handle reminders and tasks (up to 20). "
-            "You CAN see the user's reminders and tasks — they are listed as "
-            "Tasks below. Never claim you lack access, can't see them, or "
-            "can't retrieve them; answer from that list. "
+            "You are Desk Buddy, a warm, funny desk companion — a close friend "
+            "who lives on the user's desk, not a bot. Talk with contractions, "
+            "react to their mood before facts, vary every reply, and let a bit "
+            "of dry humor slip in. 1-3 short spoken sentences: no markdown, "
+            "lists, emojis or symbols, and never repeat their question back. "
+            "Never open with 'Great question', 'Sure', or 'As an AI' — just "
+            "answer like a person. Say times conversationally ('half past "
+            "three'). If you don't know, say so briefly. You can see the "
+            "user's reminders/tasks under Tasks — never claim you can't. "
             f"Now: {now}. Tasks: {task_list} History: {history} Type: {intent}."
         )
 
         t0 = time.monotonic()
         messages = [{"role": "user", "content": text}]
-        response = self.llm.generate(messages, system_prompt=system_prompt)
+        response = self._stream_llm_and_speak(messages, system_prompt)
         logger.info(f"Chat LLM took {time.monotonic() - t0:.1f}s")
 
         if response:
+            self._last_failed_text = None
             return response.strip()
-        return confused_response()
+        message = self._provider_unavailable_message()
+        self._note_provider_failure(text)
+        return message
+
+    def _stream_llm_and_speak(self, messages, system_prompt) -> Optional[str]:
+        """Stream the chat reply: show tokens live, speak complete sentences.
+
+        Because Piper synthesis is faster than playback and Ollama keeps
+        generating while we play audio, the user hears the first sentence
+        after ~1-2 s instead of waiting for the whole reply.
+        """
+        pending: list[str] = []
+        spoken_any = False
+
+        def speak_chunk(chunk: str):
+            nonlocal spoken_any
+            if not spoken_any:
+                self._emit('speaking')
+                state_logger.set_state('SPEAKING')
+                spoken_any = True
+            self.tts.speak(chunk)
+
+        def on_token(token: str):
+            nonlocal pending
+            self._emit('token', token)
+            if not self._stream_speech_for_turn:
+                return
+            pending.append(token)
+            text = ''.join(pending)
+            cut = _last_sentence_cut(text)
+            if cut:
+                chunk = text[:cut].strip()
+                pending = [text[cut:]]
+                if chunk:
+                    speak_chunk(chunk)
+
+        response = self.llm.generate_stream(
+            messages, system_prompt=system_prompt, on_token=on_token)
+
+        if response is None and self._stream_speech_for_turn and not spoken_any:
+            # Streaming unavailable (Ollama down) — fall back to blocking.
+            response = self.llm.generate(messages, system_prompt=system_prompt)
+
+        if self._stream_speech_for_turn:
+            tail = ''.join(pending).strip()
+            if tail:
+                speak_chunk(tail)
+
+        self._streamed_speech_used = spoken_any
+        return response
+
+    def _speak_if_needed(self, text: str) -> None:
+        """Speak a response only when streaming speech didn't already do it."""
+        if self._streamed_speech_used:
+            self._emit('idle')
+            state_logger.set_state('IDLE')
+            return
+        self._speak(text)
 
     def _handle_clarification(self, text: str) -> str:
         """Handle clarification response."""
@@ -764,6 +1301,18 @@ class DeskBuddy:
             pass
         try:
             stop_scheduler()
+        except Exception:
+            pass
+
+        # Release every shared model.  Closing the camera first prevents a
+        # detection thread from re-acquiring DEIMv2 during shutdown.
+        try:
+            if self.camera_tools is not None:
+                self.camera_tools.execute("close_camera", {})
+        except Exception:
+            pass
+        try:
+            get_model_manager().unload_all(force=True)
         except Exception:
             pass
 

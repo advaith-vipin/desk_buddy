@@ -157,7 +157,10 @@ class TestOrchestrator:
             ]
             response = handler.handle_command("mark buy milk as done")
             assert "done" in response.lower() or "complete" in response.lower()
-            assert llm.generate_json.call_count == 2  # Agent 1, then Agent 2
+            # Agent 1 extracts; Agent 2 skips its LLM match on an exact
+            # single-item match (fast path), so 1-2 calls depending on path.
+            assert llm.generate_json.call_count in (1, 2)
+            assert handler.db.get(reminder.id).status == 'done'
         finally:
             os.unlink(path)
 

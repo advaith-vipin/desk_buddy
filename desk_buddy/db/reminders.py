@@ -262,6 +262,26 @@ class RemindersDB:
                     )
                 conn.commit()
                 return cursor.rowcount
+
+    def delete_all_pending(self, kind: Optional[str] = None) -> int:
+        """Delete every pending reminder/task, optionally filtered by kind.
+
+        Used for "remove all reminders" / "delete all tasks" commands.
+        Returns the number of rows deleted.
+        """
+        with self._lock:
+            with self._get_connection() as conn:
+                if kind:
+                    cursor = conn.execute(
+                        "DELETE FROM reminders WHERE status = 'pending' AND kind = ?",
+                        (kind,)
+                    )
+                else:
+                    cursor = conn.execute(
+                        "DELETE FROM reminders WHERE status = 'pending'"
+                    )
+                conn.commit()
+                return cursor.rowcount
     
     def get_due_reminders(self, before: Optional[str] = None) -> List[Reminder]:
         """Get pending reminders that are due."""

@@ -25,7 +25,7 @@ Pipeline::
 import random
 import re
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Dict, List, Optional, Tuple, TYPE_CHECKING
 
 from desk_buddy.db.reminders import Reminder
@@ -429,9 +429,124 @@ def _shift_amount(amount: int, unit: str) -> str:
     return (datetime.now() + delta).isoformat()
 
 
+def _llm_due_agrees_with_raw(raw: str, due_iso: str) -> bool:
+    """Whether an LLM-computed timestamp matches the date words in ``raw``.
+
+    Catches hallucinated dates ("move it to Monday" -> a Friday
+    timestamp): an explicit weekday, clock time, or today/tomorrow in the
+    user's words must agree with the timestamp, otherwise it is rejected.
+    """
+    try:
+        parsed = datetime.fromisoformat(due_iso)
+    except Exception:
+        return False
+    lowered = raw.lower()
+    for name, idx in _WEEKDAYS.items():
+        if re.search(r'\b' + name + r'\b', lowered):
+            if parsed.weekday() != idx:
+                return False
+            break
+    m = _TIME_RE.search(lowered)
+    if m:
+        hour = int(m.group(1))
+        minute = int(m.group(2) or 0)
+        meridiem = m.group(3)
+        if hour > 12:  # "13pm" is a slip for 1pm; clamp into range.
+            hour = hour % 12 or 12
+        if 'p' in meridiem and hour != 12:
+            hour += 12
+        if 'a' in meridiem and hour == 12:
+            hour = 0
+        if (parsed.hour, parsed.minute) != (hour, minute):
+            return False
+    else:
+        m24 = _TIME24_RE.search(lowered)
+        if m24 and (parsed.hour, parsed.minute) != (
+                int(m24.group(1)), int(m24.group(2))):
+            return False
+    if re.search(r'\btomorrow\b', lowered):
+        if parsed.date() != (datetime.now().date() + timedelta(days=1)):
+            return False
+    elif re.search(r'\btoday\b', lowered):
+        # "today at 5pm" said after 5pm rolls to tomorrow — allow both.
+        today = datetime.now().date()
+        if parsed.date() not in (today, today + timedelta(days=1)):
+            return False
+    return True
+
+
+def sanitize_update_changes(raw: str, changes: Optional[Dict]) -> Dict:
+    """Reconcile LLM-extracted update ``changes`` against the raw utterance.
+
+    Small on-device models frequently hallucinate the wrong calendar date
+    ("move it to Monday" -> a Friday timestamp). The deterministic parser
+    (:func:`fallback_update_changes`) reads the date straight out of the
+    user's words, so its ``due_at`` wins whenever it finds one. An LLM-only
+    ``due_at`` is kept only when its weekday/clock agrees with what the
+    user actually said; otherwise it is dropped and the caller asks for
+    the new time instead of storing a random date. Same for the new name:
+    the words after "to" win over a hallucinated rename.
+    """
+    base = dict(changes or {})
+    det = fallback_update_changes('update', raw)
+    if det.get('due_at'):
+        base['due_at'] = det['due_at']
+    elif base.get('due_at'):
+        if not _llm_due_agrees_with_raw(raw, base['due_at']):
+            base.pop('due_at', None)
+    if det.get('title'):
+        base['title'] = det['title']
+    return base
+
+
 def _shift_now(amount: int, unit: str) -> str:
     """Back-compat alias for :func:`_shift_amount`."""
     return _shift_amount(amount, unit)
+
+
+def ensure_future_iso(due_at: Optional[str]) -> Optional[str]:
+    """Roll a past ISO timestamp forward to its next occurrence.
+
+    Returns the original string when it is already in the future, a
+    rolled-forward ISO string when it is in the past (same weekday is
+    preserved via +7-day steps; a time earlier today rolls to tomorrow;
+    an old month/day without a year rolls to next year), or None when
+    ``due_at`` is missing/unparseable — in which case the caller should
+    ask the user to repeat the time/date.
+    """
+    if not due_at:
+        return None
+    try:
+        parsed = datetime.fromisoformat(due_at)
+    except Exception:
+        return None
+    now = datetime.now()
+    if parsed > now:
+        return due_at
+    # Old month/day without a year that passed long ago -> next year.
+    if (now - parsed).days >= 7:
+        try:
+            candidate = parsed.replace(year=parsed.year + 1)
+        except ValueError:
+            candidate = parsed
+        if candidate > now:
+            return candidate.isoformat()
+        # Still past (e.g. Feb 29) — step a week at a time.
+        while candidate <= now:
+            from dateutil.relativedelta import relativedelta as _rd
+            candidate += _rd(days=7)
+        return candidate.isoformat()
+    # Recent past: a time earlier today rolls to tomorrow, any other
+    # weekday rolls a week at a time so the weekday is preserved
+    # ("yesterday" -> same weekday next week, not tomorrow).
+    from dateutil.relativedelta import relativedelta as _rd
+    if parsed.date() == now.date():
+        candidate = parsed + _rd(days=1)
+    else:
+        candidate = parsed
+        while candidate <= now:
+            candidate += _rd(days=7)
+    return candidate.isoformat()
 
 
 def infer_update_from_leftover(match_text: str, reminder: Reminder) -> Dict:
@@ -662,8 +777,9 @@ class IntentAgent:
             # "thanks"). Empty means: no name was given — Agent 2 will ask.
             return Intent(action="create", raw=text, kind=kind,
                           title=clean_title(title), due_at=due_at, repeat=repeat)
-        if h._is_list_command(text):
-            return Intent(action="list", raw=text)
+        # Modify before list: destructive orders ("remove the reminder I
+        # have on Sunday") contain list-like words ("the ... reminder ...
+        # have") but are deletes/updates, never lookups.
         if h._is_update_delete_command(text):
             shortened = h._shorten_request(text)
             if not shortened or not shortened.get("action") or not shortened.get("target"):
@@ -676,6 +792,8 @@ class IntentAgent:
                 target=str(shortened.get("target", "")).lower(),
                 changes=shortened.get("changes", {}) or {},
             )
+        if h._is_list_command(text):
+            return Intent(action="list", raw=text)
         return Intent(action="unknown", raw=text)
 
 
@@ -797,8 +915,22 @@ class MatchAgent:
     # -- modify (update / delete / complete) -------------------------------
     def _do_modify(self, intent: Intent) -> str:
         h = self._handler
+        # Wipe-the-list works with or without the LLM — check the raw
+        # phrasing (and an LLM "delete all" target) before anything else.
+        if h._is_delete_all_command(intent.raw):
+            return h._do_delete_all(intent.raw)
         if not intent.mod_action or not intent.target:
             return h._fallback_keyword_match(intent.raw)
+        if intent.mod_action == 'delete' and intent.target.strip() in (
+                'all', 'everything', 'all reminders', 'all tasks',
+                'all of them', 'them all', 'my reminders', 'my tasks'):
+            return h._do_delete_all(intent.raw)
+        if intent.mod_action == 'update':
+            # Never trust an LLM-computed date over the user's own words:
+            # the deterministic parse of the raw utterance wins, and a
+            # contradicting LLM date is dropped (caller asks instead).
+            intent.changes = sanitize_update_changes(
+                intent.raw, intent.changes or {})
         pending = h.db.list_pending()
         if not pending:
             return "You don't have any pending reminders or tasks."

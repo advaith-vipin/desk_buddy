@@ -4,7 +4,7 @@ import re
 import subprocess
 import sys
 import tempfile
-import time
+import threading
 import wave
 import shutil
 from pathlib import Path
@@ -13,6 +13,17 @@ import numpy as np
 import sounddevice as sd
 from desk_buddy.utils.config import config, resolve_path
 from desk_buddy.utils.logging import state_logger, logger
+
+# In-process Piper (piper-tts >= 1.8). Loading the voice once removes the
+# ~6 s model-load that the CLI paid on every single spoken reply.
+try:
+    from piper import PiperVoice
+    from piper.config import SynthesisConfig
+    _PIPER_API = True
+except Exception:  # pragma: no cover - CLI fallback still works
+    PiperVoice = None
+    SynthesisConfig = None
+    _PIPER_API = False
 
 
 # Abbreviations expanded so the voice reads them like a person would.
@@ -117,10 +128,16 @@ class TTSEngine:
         self.length_scale = length_scale or config.get('tts', 'length_scale', 1.0)
         self.noise_scale = noise_scale or config.get('tts', 'noise_scale', 0.667)
         self.noise_w = noise_w or config.get('tts', 'noise_w', 0.8)
+        self.enabled = config.get('tts', 'enabled', True)
         
         self._piper_bin = None
+        self._voice = None          # in-process PiperVoice (warm model)
         self._initialized = False
         self._fallback_mode = False
+        # Only one utterance may own the speaker at a time: the voice loop and
+        # the face-greeting both call speak() from different threads, and two
+        # overlapping Piper streams would garble the audio device.
+        self._speak_lock = threading.Lock()
     
     def _find_piper(self) -> Optional[str]:
         """Find piper executable."""
@@ -145,17 +162,15 @@ class TTSEngine:
         return None
     
     def initialize(self) -> bool:
-        """Initialize TTS engine."""
+        """Initialize TTS engine.
+
+        Preferred path: load the Piper voice in-process (once), so every reply
+        only pays for synthesis (~0.5x realtime) instead of reloading the ~60 MB
+        voice model (~6 s) like the CLI subprocess path does.
+        """
         if self._initialized:
             return True
-        
-        self._piper_bin = self._find_piper()
-        
-        if not self._piper_bin:
-            logger.warning("Piper TTS not found. Install with: pip install piper-tts")
-            self._fallback_mode = True
-            return False
-        
+
         # Check model files (try the fallback voice before giving up).
         model_path = Path(self.model_path)
         config_path = Path(self.config_path)
@@ -174,14 +189,37 @@ class TTSEngine:
             logger.info("Download from: https://huggingface.co/rhasspy/piper-voices")
             self._fallback_mode = True
             return False
-        
+
         if not config_path.exists():
             logger.warning(f"Piper config not found: {config_path}")
             self._fallback_mode = True
             return False
-        
+
+        # 1) In-process Piper: warm voice model, streamed playback.
+        if _PIPER_API:
+            try:
+                import time as _time
+                t0 = _time.monotonic()
+                self._voice = PiperVoice.load(str(model_path), config_path=str(config_path))
+                logger.info(
+                    "Piper TTS initialized in-process (voice loaded in %.1fs)",
+                    _time.monotonic() - t0,
+                )
+                self._initialized = True
+                return True
+            except Exception as e:
+                logger.warning(f"In-process Piper unavailable ({e}); using CLI")
+                self._voice = None
+
+        # 2) CLI fallback: requires the piper executable.
+        self._piper_bin = self._find_piper()
+        if not self._piper_bin:
+            logger.warning("Piper TTS not found. Install with: pip install piper-tts")
+            self._fallback_mode = True
+            return False
+
         self._initialized = True
-        logger.info("Piper TTS initialized successfully")
+        logger.info("Piper TTS initialized successfully (CLI)")
         return True
     
     def is_available(self) -> bool:
@@ -191,10 +229,22 @@ class TTSEngine:
         return not self._fallback_mode
     
     def speak(self, text: str) -> bool:
-        """Speak text using Piper TTS."""
+        """Speak text using Piper TTS (serialized across threads)."""
+        with self._speak_lock:
+            return self._speak_unlocked(text)
+
+    def _speak_unlocked(self, text: str) -> bool:
+        """Speak text; callers must hold ``_speak_lock``."""
         if not text or not text.strip():
             return True
 
+        # Respect the "speak aloud" setting: when disabled, just show text.
+        if not self.enabled:
+            state_logger.set_state('SPEAKING')
+            logger.info(f"[TTS disabled] {text}")
+            state_logger.set_state('IDLE')
+            return True
+        
         # Say it like a person: never feed raw markdown to the voice.
         text = humanize_for_speech(text)
         if not text or not text.strip():
@@ -205,7 +255,12 @@ class TTSEngine:
                 return self._fallback_speak(text)
         
         state_logger.set_state('SPEAKING')
-        
+
+        # Fast path: warm in-process voice, raw PCM streamed to the player
+        # (playback starts before synthesis of the whole reply finishes).
+        if self._voice is not None:
+            return self._speak_inprocess(text)
+
         try:
             # Create temporary WAV file
             with tempfile.NamedTemporaryFile(suffix='.wav', delete=False) as tmp_file:
@@ -257,6 +312,121 @@ class TTSEngine:
         except Exception as e:
             logger.error(f"TTS error: {e}")
             return False
+
+    # ------------------------------------------------- in-process Piper path ---
+    def _synthesis_config(self):
+        """Voice tuning from config.yaml (so the sound matches the CLI path)."""
+        if SynthesisConfig is None:
+            return None
+        try:
+            return SynthesisConfig(
+                speaker_id=self.speaker_id,
+                length_scale=self.length_scale,
+                noise_scale=self.noise_scale,
+                noise_w_scale=self.noise_w,
+            )
+        except Exception:
+            return None
+
+    def _open_raw_player(self, sample_rate: int):
+        """Start paplay/pw-play reading raw s16le mono PCM from stdin.
+
+        Streaming raw PCM avoids the temp WAV file and lets audio start while
+        Piper is still synthesizing the rest of the sentence.
+        """
+        sink = config.get('tts', 'output_sink', None) or None
+        cmd = None
+        tool = None
+        for candidate in ('paplay', 'pw-play'):
+            path = shutil.which(candidate)
+            if not path:
+                continue
+            if candidate == 'paplay':
+                cmd = [path, '--raw', f'--rate={sample_rate}',
+                       '--format=s16le', '--channels=1']
+                if sink:
+                    cmd.append(f'--device={sink}')
+            else:
+                cmd = [path, f'--rate={sample_rate}',
+                       '--format=s16le', '--channels=1', '-']
+                if sink:
+                    cmd.extend(['--target', sink])
+            tool = candidate
+            break
+        if cmd is None:
+            return None
+        try:
+            return subprocess.Popen(
+                cmd, stdin=subprocess.PIPE,
+                stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+            )
+        except Exception as e:
+            logger.debug(f"Could not start {tool}: {e}")
+            return None
+
+    def _speak_inprocess(self, text: str) -> bool:
+        """Synthesize with the warm voice and play as it is produced."""
+        try:
+            chunks = self._voice.synthesize(text, syn_config=self._synthesis_config())
+        except Exception as e:
+            logger.error(f"Piper synthesis failed: {e}")
+            return self._fallback_speak(text)
+
+        player = self._open_raw_player(self._voice.config.sample_rate)
+        if player is None:
+            # No Pulse/PipeWire player: render to a temp WAV and use the
+            # generic playback chain (sounddevice / fallbacks).
+            tmp_path = None
+            try:
+                with tempfile.NamedTemporaryFile(suffix='.wav', delete=False) as tmp:
+                    tmp_path = tmp.name
+                with wave.open(tmp_path, 'wb') as wf:
+                    wf.setnchannels(1)
+                    wf.setsampwidth(2)
+                    wf.setframerate(self._voice.config.sample_rate)
+                    for chunk in chunks:
+                        wf.writeframes(chunk.audio_int16_bytes)
+                return self._play_wav(tmp_path)
+            except Exception as e:
+                logger.error(f"Piper WAV fallback failed: {e}")
+                return self._fallback_speak(text)
+            finally:
+                if tmp_path:
+                    try:
+                        os.unlink(tmp_path)
+                    except OSError:
+                        pass
+
+        try:
+            for chunk in chunks:
+                data = chunk.audio_int16_bytes
+                if data:
+                    player.stdin.write(data)
+                    player.stdin.flush()
+            player.stdin.close()
+            if player.wait(timeout=120) == 0:
+                return True
+            err = (player.stderr.read() or b'').decode()[:200] if player.stderr else ''
+            logger.warning(f"Raw audio playback failed: {err}")
+            return self._fallback_speak(text)
+        except Exception as e:
+            logger.warning(f"Raw audio playback error: {e}")
+            try:
+                player.kill()
+            except Exception:
+                pass
+            return self._fallback_speak(text)
+        finally:
+            try:
+                if player.stdin and not player.stdin.closed:
+                    player.stdin.close()
+            except Exception:
+                pass
+            if player.stderr is not None:
+                try:
+                    player.stderr.close()
+                except Exception:
+                    pass
     
     def _play_wav(self, wav_path: str) -> bool:
         """Play WAV file aloud, preferring PipeWire (works with the M4 speaker)."""
@@ -334,21 +504,15 @@ class TTSEngine:
             return False
     
     def _fallback_speak(self, text: str) -> bool:
-        """Fallback TTS using system say/espeak."""
+        """Fallback when Piper is unavailable: print only.
+
+        The old chain (say → espeak-ng → espeak → spd-say, 10s timeout each)
+        could hang a turn for up to 40s when nothing is installed. Removed —
+        printing is instant and never blocks the voice loop.
+        """
         state_logger.set_state('SPEAKING')
         logger.info(f"[FALLBACK TTS] {text}")
-        
-        # Try system TTS
-        for cmd in [['say'], ['espeak-ng'], ['espeak'], ['spd-say']]:
-            try:
-                subprocess.run(cmd + [text], check=True, timeout=10)
-                return True
-            except (subprocess.CalledProcessError, FileNotFoundError, subprocess.TimeoutExpired):
-                continue
-        
-        # Last resort: just print
         print(f"\n🔊 Desk Buddy: {text}\n")
-        time.sleep(len(text) * 0.05)  # Simulate speech time
         return True
 
 

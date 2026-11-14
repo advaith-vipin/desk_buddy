@@ -125,9 +125,13 @@ class TestAskForName:
     def test_filtered_titles_in_flow(self):
         handler, _, path = _handler_with_temp_db()
         try:
-            response = handler.handle_command("remind me to buy milk please")
+            ask = handler.handle_command("remind me to buy milk please")
+            assert "buy milk" in ask.lower()
+            response = handler.provide_title("buy milk please")
             assert "buy milk" in response.lower()
-            response = handler.handle_command("remind me about the dentist reminder")
+            ask = handler.handle_command("remind me about the dentist reminder")
+            assert "dentist" in ask.lower()
+            response = handler.provide_title("the dentist reminder")
             assert "dentist" in response.lower()
             titles = [r.title for r in handler.db.list_pending()]
             assert "buy milk" in titles and "dentist" in titles

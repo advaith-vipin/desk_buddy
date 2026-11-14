@@ -1,0 +1,23 @@
+{
+  "audio": {
+    "input_mode": "text",
+    "tts_enabled": true,
+    "cooldown_ms": 200
+  },
+  "llm": {
+    "temperature": 0.5,
+    "max_new_tokens": 80,
+    "ollama_model": "qwen3.5:4b"
+  },
+  "vision": {
+    "face_recognition": true,
+    "object_detection": true,
+    "detection_interval": 0.5,
+    "face_threshold": 0.25
+  },
+  "advanced": {
+    "auto_open_camera": true,
+    "greeting_enabled": true,
+    "greeting_confirmations": 2
+  }
+}

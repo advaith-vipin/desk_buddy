@@ -1,0 +1,178 @@
+# Desk Buddy Configuration
+audio:
+  sample_rate: 16000
+  channels: 1
+  chunk_size: 1024
+  device_index: null  # null = default device
+  preferred_device_name: "M4"  # prefer Bluetooth M4 mic/speaker when found
+  loudness_threshold: 0.015  # RMS threshold for voice detection
+  silence_duration_ms: 450   # ms of silence to end utterance (900 was adding latency)
+  min_utterance_ms: 200      # minimum utterance length
+  cooldown_ms: 200           # ms to wait after speaking before listening
+  input_mode: "text"        # "voice" (microphone) or "text" (type in GUI)
+
+stt:
+  model_size: "tiny"  # tiny is ~3x faster than base on Pi CPU
+  device: "auto"      # auto = cpu (no torch probe)
+  compute_type: "auto"  # auto = int8 on cpu
+  language: "en"
+  beam_size: 1  # greedy decode; beam 2 roughly doubles STT time
+  vad_filter: false  # off: AudioCapture already does energy-VAD; Silero VAD just adds load
+
+llm:
+  backend: "ollama"
+  # Everything runs locally through Ollama; no cloud provider or API key is
+  # used. Conversation and general questions use Qwen3.5:4B, while a small
+  # model handles fast JSON/intent work.
+  provider_priority:
+    - "ollama"
+  preferred_provider: "ollama"
+  quota_cooldown_sec: 3600
+  rate_limit_cooldown_sec: 60
+  transient_backoff_sec: 5
+  providers:
+    - id: "ollama"
+      name: "Local Ollama"
+      type: "ollama"
+      enabled: true
+      priority: 0
+      base_url: "http://localhost:11434"
+      model: "qwen3.5:4b"
+      models:
+        - "qwen3.5:4b"
+        - "qwen3:4b"
+        - "qwen3:1.7b"
+        - "llama3.2:1b-instruct-q4_K_M"
+      supports_tools: true
+  # Local Ollama models tried in order if the primary model fails to load.
+  # Each model loads on demand; idle models are unloaded after the grace time.
+  fallback_models:
+    - "qwen3.5:4b"
+    - "qwen3:4b"
+    - "qwen3:1.7b"
+    - "llama3.2:1b-instruct-q4_K_M"
+  # Fast local model for JSON/intent work and as an instant fallback.
+  fast_model: "llama3.2:1b-instruct-q4_K_M"
+  ollama_model: "qwen3.5:4b"
+  ollama_host: "http://localhost:11434"
+  # How long Ollama keeps an idle model in RAM ("5m", "30m", 0).
+  keep_alive: "5m"
+  # Shared model manager unloads the conversation model after this idle time.
+  idle_unload_sec: 300
+  temperature: 0.7
+  top_p: 0.95
+  max_new_tokens: 80
+
+tts:
+  engine: "piper"  # piper
+  player: "auto"  # auto, paplay, pw-play, sounddevice (auto reaches the M4 speaker)
+  output_sink: null  # null = system default speaker (M4 when connected)
+  enabled: true        # set false to stop speaking responses aloud (text still shows)
+  model_path: "./models/piper/en_US-amy-medium.onnx"
+  config_path: "./models/piper/en_US-amy-medium.onnx.json"
+  speaker_id: 0
+  length_scale: 0.97
+  noise_scale: 0.667
+  noise_w: 0.8
+  # Fallback voice if the main one is missing (warm male).
+  fallback_model_path: "./models/piper/en_US-lessac-medium.onnx"
+  fallback_config_path: "./models/piper/en_US-lessac-medium.onnx.json"
+
+database:
+  path: "./data/deskbuddy.db"
+  max_pending_items: 20
+
+scheduler:
+  check_interval_sec: 5
+
+search:
+  provider: "searxng"  # searxng | disabled (local instance, no API key)
+  base_url: "http://localhost:8080"
+  language: "en"
+  max_results: 2
+  timeout_sec: 10
+
+photos:
+  # Dedicated camera-photo folder. Kept separate from Face_Project datasets.
+  directory: "./captured_photos"
+  jpeg_quality: 90
+  min_free_mb: 50
+  confirmation_ttl_sec: 120
+  # Deleting this many matching photos (or more) requires confirmation.
+  confirm_delete_threshold: 2
+
+logging:
+  level: "INFO"
+  show_state: false
+
+# Camera (vision / live preview). Fast local object detection only — no slow
+# vision LLM, so the chat LLM is never blocked.
+#
+# Object detection uses the largest verified DEIMv2 checkpoint
+# (alessioarcara/deimv2-deimv2_dinov3_x_coco, DEIMv2 DINOv3-X, COCO).
+# It runs on CPU with PyTorch and is loaded on demand by the shared model
+# manager; it stays in RAM only while continuous detection (or a search) needs
+# it. The first run downloads the model into deimv2_model_path (models/deimv2_x/).
+vision:
+  enabled: true
+  camera_index: 0
+  frame_width: 640
+  frame_height: 480
+  detector: "deimv2"
+  # Object detection model. DEIMv2-X (DINOv3, COCO, 640px) is the largest and
+  # most accurate verified DEIMv2 checkpoint; accuracy is preferred over FPS.
+  # The model is downloaded once into ``deimv2_model_path`` and never
+  # re-downloaded while a valid local copy exists. Loading is on demand: the
+  # shared model manager loads DEIMv2 only while object detection or a camera
+  # search needs it, and unloads it when idle — it is never preloaded at
+  # startup and never runs unless a feature needs it.
+  deimv2_model_repo: "alessioarcara/deimv2-deimv2_dinov3_x_coco"
+  deimv2_model_path: "./models/deimv2_x"
+  deimv2_required_files:
+    - "config.json"
+    - "preprocessor_config.json"
+    - "model.safetensors"
+  # Before downloading, the manager verifies the Hugging Face repository
+  # actually contains the X checkpoint with all required files. If it does
+  # not, loading fails with a clear message — S/M/L are never silently
+  # substituted. Set deimv2_model_path to a local folder to use an existing
+  # copy offline.
+  # 0.25 works for the low-confidence, small COCO model. Raise it for fewer,
+  # more certain detections; lower it to see more candidates.
+  score_threshold: 0.25
+  # At or above this score the assistant says "I found ..."; below it, it
+  # reports the result as uncertain instead of making a confident claim.
+  confident_threshold: 0.45
+  max_results: 8
+  # Ignore tiny/blurred boxes that would otherwise produce false positives.
+  min_box_area: 0.003
+  min_box_side: 0.03
+  # Scene-quality gate: report honestly instead of guessing in poor light.
+  min_scene_brightness: 35
+  min_scene_sharpness: 20
+  num_threads: 2
+  detection_enabled: true
+  detection_interval_sec: 0.5
+  # "Can you find my phone?" searches this many newer frames.
+  search_attempts: 3
+  search_retry_sec: 0.6
+  # Optional per-label confidence overrides, e.g. {person: 0.55}
+  label_thresholds: {}
+  # RAM guard: when free system RAM falls below this (MB), the model manager
+  # unloads idle models before attempting to load another one. 0 disables.
+  ram_low_watermark_mb: 500
+
+# Face recognition (ArcFace) over the shared Pi camera feed.
+# Silent by design: no TTS, no sounds, no pop-ups.
+face_recognition:
+  enabled: true
+  threshold: 0.25
+  margin: 0.02
+  history_len: 5
+  interval_sec: 0.5
+  detection_downscale: true
+  use_vision_tiebreaker: false
+  vision_tiebreaker_gap: 0.10
+  database: "./Face_Project/trained_faces.pkl"
+  weights: "./Face_Project/arcface_r50/arcface_r50.safetensors"
+  cascade: "/usr/share/opencv4/haarcascades/haarcascade_frontalface_default.xml"

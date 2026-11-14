@@ -15,8 +15,10 @@ from desk_buddy.db.agents import (
     _fallback_due,
     _strip_lead,
     _strip_time_expression,
+    ensure_future_iso,
     fallback_update_changes,
     infer_update_from_leftover,
+    resolve_by_time,
 )
 
 
@@ -46,8 +48,9 @@ Return ONLY valid JSON with this exact structure:
 Rules:
 - action: "delete" for delete/cancel/remove, "update" for move/rename/change/snooze, "complete" for mark done/finish
 - target: brief identifier like "call mom", "dentist appointment", "buy milk"
-- changes: only include fields that are changing; use ISO 8601 for due_at; repeat values: none/daily/weekdays/weekly
+- changes: ONLY include fields the user explicitly asks to change. If they only say a new time, only include "due_at". If they only say a new name, only include "title". Never include fields the user did not mention. Changes persist until the user explicitly changes them again.
 - due_at MUST be after Current time above: derive its date from Current time, never copy the 2024 year from the examples below.
+- If the user names a past date/time, use its next upcoming occurrence (same time tomorrow / same weekday next week), never a past timestamp.
 
 Examples:
 "Delete the reminder about Mom" -> {{"action": "delete", "target": "call mom", "changes": {{}}}}
@@ -281,13 +284,22 @@ JSON:"""
         self._pending_clarify = None
         return "Okay, forget it."
 
+    def _clarify_label(self, r: Reminder) -> str:
+        """'Title' plus its due time when known, for 'which one?' questions."""
+        when = _speakable_time(r.due_at) if r.due_at else None
+        if when:
+            return f"'{r.title}' ({when})"
+        return f"'{r.title}'"
+
     def ask_clarify(self, candidates: List[Reminder], mod_action: str,
                     changes: Dict[str, Any]) -> str:
         """Store ambiguous options and ask which one is meant.
 
         The next turn's answer goes to :meth:`answer_clarify`, so "delete
         call" -> "Do you mean 'call mom' or 'call dad'?" -> "dad" lands
-        instead of dead-ending.
+        instead of dead-ending. Day-only deletes ("my Sunday reminders")
+        list each match with its time so the user can answer with a
+        time ("3pm") or a name ("dentist").
         """
         options = [c for c in candidates[:3] if c is not None]
         self._pending_clarify = {
@@ -295,9 +307,9 @@ JSON:"""
             'mod_action': mod_action,
             'changes': dict(changes or {}),
         }
-        names = " or ".join(f"'{c.title}'" for c in options)
+        names = " or ".join(self._clarify_label(c) for c in options)
         if mod_action == 'delete':
-            return f"Do you mean {names}?"
+            return f"Do you mean {names} — which one should I delete?"
         return f"Which one do you mean — {names}?"
 
     def answer_clarify(self, text: str) -> str:
@@ -335,6 +347,26 @@ JSON:"""
         if idx is not None and 0 <= idx < len(options):
             self._pending_clarify = None
             return self._apply_change(options[idx], mod_action, changes)
+        # Time answer ("3pm", "the sunday 3pm one", "dentist at 3pm"):
+        # match WHEN against the offered options first, so a day-only
+        # question ("which Sunday one?") lands on the named time.
+        try:
+            tstatus, tfound = resolve_by_time(text, options)
+        except Exception:
+            tstatus, tfound = 'none', None
+        if tstatus == 'unique' and tfound is not None:
+            self._pending_clarify = None
+            return self._apply_change(tfound, mod_action, changes)
+        if tstatus == 'clarify' and isinstance(tfound, list) and tfound:
+            # Narrowed it down but still several — keep asking among those.
+            if len(tfound) < len(options):
+                self._pending_clarify = {
+                    'options': [c.id for c in tfound[:3]],
+                    'mod_action': mod_action,
+                    'changes': dict(changes or {}),
+                }
+                names = " or ".join(self._clarify_label(c) for c in tfound[:3])
+                return f"Which one — {names}?"
         # Title words ("dad" picks 'call dad' over 'call mom').
         words = set(re.findall(r"[a-z']+", lowered))
         scored = sorted(
@@ -348,7 +380,7 @@ JSON:"""
             self._pending_clarify = None
             return self._apply_change(scored[0], mod_action, changes)
         # Still unclear — ask again, keep waiting.
-        names = " or ".join(f"'{r.title}'" for r in options)
+        names = " or ".join(self._clarify_label(r) for r in options)
         return f"Which one — {names}?"
 
     def _apply_to_all(self, reminders: List[Reminder], action: str,
@@ -547,7 +579,64 @@ JSON:"""
             response += " Is this a one-time reminder?"
             return response
         return response
-    
+
+    # --- Delete-all ("remove all reminders") -------------------------------
+    _DELETE_ALL_RE = re.compile(
+        r'\b(delete|remove|cancel|clear|erase|drop|discard)\b'
+        r'.*\b(all|every|everything|entire|whole)\b',
+        re.IGNORECASE,
+    )
+
+    def _is_delete_all_command(self, text: str) -> bool:
+        """Whether ``text`` asks to wipe a whole list ("remove all reminders").
+
+        Requires a destructive verb plus a totality word (all/every/
+        everything), or a bare "clear my reminders/tasks/list" wipe. The
+        "clear finished/done/completed" pile-emptying is NOT delete-all and
+        is handled separately.
+        """
+        lowered = text.lower()
+        if re.search(r'\b(finished|done|completed)\b', lowered):
+            return False
+        if self._DELETE_ALL_RE.search(text):
+            return True
+        # "clear my reminders / clear my list" with no totality word is
+        # still a wipe of the pending list.
+        if re.search(
+                r'\bclear\b.*\b(my|the|all)?\s*(reminders?|tasks?|to-?dos?|list)\b',
+                lowered):
+            return True
+        return False
+
+    def _delete_all_kind(self, text: str) -> Optional[str]:
+        """Which kind a delete-all targets: 'reminder', 'task', or None (all)."""
+        lowered = text.lower()
+        has_reminder = bool(re.search(r'\bremind(?:er|ers)?\b', lowered))
+        has_task = bool(re.search(r'\btasks?\b|\bto-?dos?\b', lowered))
+        if has_reminder and not has_task:
+            return 'reminder'
+        if has_task and not has_reminder:
+            return 'task'
+        return None
+
+    def _do_delete_all(self, text: str) -> str:
+        """Delete every pending item (or every one of a kind) and reply."""
+        kind = self._delete_all_kind(text)
+        pending = self.db.list_pending(kind=kind) if kind else self.db.list_pending()
+        if not pending:
+            if kind == 'reminder':
+                return "You don't have any reminders to delete."
+            if kind == 'task':
+                return "You don't have any tasks to delete."
+            return "You don't have any pending reminders or tasks."
+        count = self.db.delete_all_pending(kind=kind)
+        noun = 'reminder' if kind == 'reminder' else 'task' if kind == 'task' else 'reminder or task'
+        plural = '' if count == 1 else 's'
+        return random.choice([
+            f"Done, I deleted all {count} {noun}{plural}.",
+            f"Gone! I removed all {count} {noun}{plural} from your list.",
+        ])
+
     def _is_create_command(self, text: str) -> bool:
         # Polite requests end with '?' ("can you remind me to call mom?") —
         # those ARE orders. Only list-like inquiries ("remind me what my
@@ -582,6 +671,14 @@ JSON:"""
         return any(re.match(p, core, flags=re.IGNORECASE) for p in create_heads)
 
     def _is_list_command(self, text: str) -> bool:
+        # Destructive orders ("remove the reminder I have on Sunday")
+        # contain list-like words ("the ... reminder ... have") but are
+        # deletes/updates, never lookups.
+        if re.search(
+                r'\b(delete|remove|cancel|drop|discard|erase|scratch|'
+                r'move|change|rename|update|snooze|reschedule|postpone|'
+                r'complete|finish)\b', text):
+            return False
         # Normalize STT apostrophe loss: "whats" -> "what's".
         norm = re.sub(r"\bwhats\b", "what's", text)
         list_patterns = [
@@ -620,6 +717,9 @@ JSON:"""
         # reminder?") don't match any start-anchored pattern below, so no
         # special '?' guard is needed — except bare verbs ("snooze it?"),
         # which match the same as without '?'.
+        # Wipe-the-list orders ("remove all reminders") are commands too.
+        if self._is_delete_all_command(text):
+            return True
         stripped = text.strip()
         core = _strip_lead(stripped)
         ud_patterns = [
@@ -937,7 +1037,10 @@ JSON:"""
     
     def _fallback_keyword_match(self, text: str) -> str:
         """Fallback to simple keyword matching when LLM unavailable."""
-        from desk_buddy.db.agents import NOT_A_COMMAND, is_pronoun_only_target, resolve_by_time
+        from desk_buddy.db.agents import NOT_A_COMMAND, is_pronoun_only_target
+        # Wipe-the-list orders work with or without the LLM.
+        if self._is_delete_all_command(text):
+            return self._do_delete_all(text)
         pending = self.db.list_pending()
         if not pending:
             return "You don't have any pending reminders or tasks."
@@ -1105,10 +1208,17 @@ JSON:"""
                     f"Got '{reminder.title}' — move it to when, or rename it to what?",
                     f"Okay, '{reminder.title}' — what's the new time or name?",
                 ])
-            # Handle snooze
-            if 'due_at' in changes and changes['due_at'] is not None:
-                # If it's a relative snooze, the LLM should have computed absolute time
-                pass
+            # A past date/time rolls to its next upcoming occurrence;
+            # an unparseable one asks the user to repeat it.
+            if changes.get('due_at') is not None:
+                fixed = ensure_future_iso(changes.get('due_at'))
+                if fixed is None:
+                    self._pending_update_value = {'id': reminder.id}
+                    return random.choice([
+                        "That time has already passed — what time or date should I use instead?",
+                        "Hmm, that date is in the past. Give me an upcoming time or date?",
+                    ])
+                changes = dict(changes, due_at=fixed)
 
             updated = self.db.update(
                 reminder.id,

@@ -14,12 +14,41 @@ def _audio_device_converter(value: str):
         return value
 
 
+def _csv_list(value: str):
+    """Split a comma-separated environment value into a clean list."""
+    return [part.strip() for part in value.split(',') if part.strip()]
+
+
 # Project root (owns config.yaml, data/, models/) derived from this file's
 # location — never from the current working directory. The app can be
 # launched from anywhere (run.sh, GUI double-click, tests) and must always
 # open the SAME database and models instead of silently creating fresh,
 # empty ones next to whatever the cwd happens to be.
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
+
+
+def _load_dotenv(path: Path) -> None:
+    """Load simple KEY=VALUE pairs from .env without overriding the shell."""
+    if not path.exists():
+        return
+    try:
+        for raw in path.read_text().splitlines():
+            line = raw.strip()
+            if not line or line.startswith('#') or '=' not in line:
+                continue
+            key, value = line.split('=', 1)
+            key = key.strip()
+            if key.startswith('export '):
+                key = key[len('export '):].strip()
+            value = value.strip().strip('"').strip("'")
+            if key and key not in os.environ:
+                os.environ[key] = value
+    except OSError:
+        pass
+
+
+# Optional local secrets (API keys) live in a gitignored .env at the root.
+_load_dotenv(PROJECT_ROOT / ".env")
 
 
 def resolve_path(value: Optional[str]) -> Optional[str]:
@@ -81,6 +110,16 @@ class Config:
             'DESKBUDDY_STT_DEVICE': ('stt', 'device', str),
             'DESKBUDDY_LLM_BACKEND': ('llm', 'backend', str),
             'DESKBUDDY_LLM_OLLAMA_MODEL': ('llm', 'ollama_model', str),
+            'DESKBUDDY_LLM_FAST_MODEL': ('llm', 'fast_model', str),
+            'DESKBUDDY_LLM_OPENAI_BASE_URL': ('llm', 'openai_base_url', str),
+            'DESKBUDDY_LLM_OPENAI_MODEL': ('llm', 'openai_model', str),
+            'DESKBUDDY_LLM_OPENAI_FALLBACK_MODELS': (
+                'llm', 'openai_fallback_models', _csv_list
+            ),
+            'DESKBUDDY_LLM_FALLBACK_MODELS': ('llm', 'fallback_models', _csv_list),
+            'DESKBUDDY_LLM_OPENAI_THINKING': (
+                'llm', 'openai_thinking', lambda x: x.lower() == 'true'
+            ),
             'DESKBUDDY_LLM_MODEL': ('llm', 'model_id', str),
             'DESKBUDDY_LLM_USE_GGUF': ('llm', 'use_gguf', lambda x: x.lower() == 'true'),
             'DESKBUDDY_TTS_MODEL': ('tts', 'model_path', str),
@@ -88,6 +127,8 @@ class Config:
             'DESKBUDDY_TTS_SINK': ('tts', 'output_sink', str),
             'DESKBUDDY_DB_PATH': ('database', 'path', str),
             'DESKBUDDY_MAX_ITEMS': ('database', 'max_pending_items', int),
+            'DESKBUDDY_SEARCH_PROVIDER': ('search', 'provider', str),
+            'DESKBUDDY_SEARCH_BASE_URL': ('search', 'base_url', str),
             'DESKBUDDY_LOG_LEVEL': ('logging', 'level', str),
         }
         
@@ -114,6 +155,31 @@ class Config:
         if section not in self._config:
             self._config[section] = {}
         self._config[section][key] = value
+
+    def save(self, config_path: Optional[str] = None) -> bool:
+        """Persist the current configuration to YAML.
+
+        Writes to a temporary file first and replaces the original only after
+        the write succeeds, so a crash can never leave a half-written config.
+        Returns True on success.
+        """
+        path = Path(config_path) if config_path else PROJECT_ROOT / "config.yaml"
+        if not path.is_absolute():
+            path = PROJECT_ROOT / path
+        tmp = path.with_name(path.name + ".tmp")
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with open(tmp, "w") as f:
+                yaml.safe_dump(self._config, f, sort_keys=False,
+                               default_flow_style=False)
+            os.replace(tmp, path)
+            return True
+        except Exception:
+            try:
+                tmp.unlink(missing_ok=True)
+            except Exception:
+                pass
+            return False
 
 
 config = Config()

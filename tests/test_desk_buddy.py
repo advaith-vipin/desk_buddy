@@ -205,16 +205,41 @@ class TestReminderHandler:
     def test_update_reminder_two_step_flow(self, handler):
         """Test two-step LLM flow for update."""
         reminder = handler.db.create('reminder', 'dentist appointment', '2024-01-15T14:00:00')
-        
+        future_due = (datetime.now() + timedelta(days=2)).replace(
+            hour=16, minute=0, second=0, microsecond=0).isoformat()
+
         handler.llm.generate_json.side_effect = [
-            {"action": "update", "target": "dentist", "changes": {"due_at": "2024-01-15T16:00:00"}},
+            {"action": "update", "target": "dentist", "changes": {"due_at": future_due}},
             {"match_id": reminder.id, "confidence": "high"},
         ]
-        
+
         response = handler.handle_command("Move my dentist reminder to 4 PM")
         assert "updated" in response.lower() or "moved" in response.lower()
         updated = handler.db.get(reminder.id)
-        assert updated.due_at == "2024-01-15T16:00:00"
+        # The user's own words win over the LLM's date: "4 PM" lands on
+        # 4 PM today/tomorrow, never the LLM's hallucinated timestamp.
+        due = datetime.fromisoformat(updated.due_at)
+        assert (due.hour, due.minute) == (16, 0)
+        assert due > datetime.now()
+
+    def test_llm_hallucinated_weekday_is_overruled(self, handler):
+        """'Move it to Monday' must land on Monday even if the LLM says Friday."""
+        from datetime import date as _date
+        reminder = handler.db.create('reminder', 'dentist appointment')
+        today = _date.today()
+        friday = today + timedelta(days=(4 - today.weekday()) % 7 or 7)
+
+        handler.llm.generate_json.side_effect = [
+            {"action": "update", "target": "dentist",
+             "changes": {"due_at": datetime(friday.year, friday.month, friday.day, 15, 0).isoformat()}},
+            {"match_id": reminder.id, "confidence": "high"},
+        ]
+
+        response = handler.handle_command("move dentist to monday")
+        assert "monday" in response.lower()
+        got = datetime.fromisoformat(handler.db.get(reminder.id).due_at)
+        assert got.weekday() == 0
+        assert got > datetime.now()
     
     def test_complete_reminder_two_step_flow(self, handler):
         """Test two-step LLM flow for complete."""

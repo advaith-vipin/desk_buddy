@@ -1,7 +1,48 @@
-pytoon==1.5.0
-audioop-lts
-pygame
-torchcodec
-ollama
-certifi
-edge-tts
+# Core dependencies
+numpy>=1.24.0
+sounddevice>=0.4.6
+pulsectl>=24.0.0  # PipeWire/Pulse sources (Bluetooth mics like M4 are invisible to PortAudio)
+
+# Speech-to-Text
+faster-whisper>=1.0.0
+
+# LLM — local Ollama only (no cloud API or key required).
+# REMOVED (were slowing everything down): torch, transformers, accelerate,
+# huggingface-hub pulled GBs of deps, slow imports and RAM pressure (swap)
+# for the old in-process transformers/llama_cpp backends, now deleted.
+# REMOVED: scipy (only used for one resample; replaced with numpy interp),
+# pydantic (imported nowhere), llama-cpp-python (GGUF backend removed).
+# Conversation uses qwen3.5:4b; fast JSON/intent work uses
+# llama3.2:1b-instruct-q4_K_M. Pull both with:
+#   ollama pull qwen3.5:4b
+#   ollama pull llama3.2:1b-instruct-q4_K_M
+
+# Text-to-Speech (in-process Piper voice when available, CLI fallback)
+piper-tts>=1.8.0
+
+# Database (built-in)
+# sqlite3
+
+# Utilities
+python-dateutil>=2.8.0
+pyyaml>=6.0.0
+
+# Camera (live preview via picamera2; OpenCV for frame drawing/flipping)
+picamera2>=0.3.0
+opencv-python-headless>=4.8.0
+Pillow>=10.0.0
+
+# Object detection: exact DEIMv2 DINOv3-X Transformers model
+# (alessioarcara/deimv2-deimv2_dinov3_x_coco), CPU inference.
+# On Raspberry Pi install the CPU wheel to avoid CUDA:
+#   pip install torch --index-url https://download.pytorch.org/whl/cpu
+torch>=2.2.0
+transformers>=4.40.0
+huggingface-hub>=0.23.0
+safetensors>=0.4.0
+timm>=0.9.0
+
+# Testing
+pytest>=7.4.0
+pytest-mock>=3.12.0
+pytest-asyncio>=0.21.0

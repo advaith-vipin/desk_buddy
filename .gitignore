@@ -4,6 +4,9 @@ __pycache__/
 *.egg-info/
 .venv/
 
+# Local secrets
+.env
+
 # Runtime / generated
 .tmp/
 *.mp4
@@ -14,6 +17,17 @@ __pycache__/
 *.db
 *.db-shm
 *.db-wal
+
+# Captured camera photos (runtime data)
+captured_photos/*
+!captured_photos/.gitkeep
+
+# Local provider settings / secret keys
+data/ai_provider_keys.json
+data/ai_providers.json
+
+# Downloaded model weights (large, re-downloadable)
+models/
 
 # macOS
 .DS_Store

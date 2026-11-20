@@ -162,6 +162,27 @@ vision:
   # unloads idle models before attempting to load another one. 0 disables.
   ram_low_watermark_mb: 500
 
+  # Open-vocabulary object detection (Grounding DINO). Used for objects the
+  # primary detector cannot name (batteries, chargers, cables, tools, plants,
+  # ... anything you can describe in words). Loaded only when a search needs
+  # it, never at startup, and unloaded when idle through the shared model
+  # manager; DEIMv2 and Grounding DINO can share RAM when the Pi has enough,
+  # otherwise the RAM guard unloads the idle one first.
+  grounding_dino_enabled: true
+  grounding_dino_model_repo: "IDEA-Research/grounding-dino-tiny"
+  grounding_dino_model_path: "./models/grounding_dino"
+  grounding_dino_box_threshold: 0.30
+  grounding_dino_text_threshold: 0.25
+  grounding_dino_max_results: 8
+
+  # Vision-language model via Ollama for examining images: colours, counts,
+  # scenes and attributes ("what objects are on my desk?", "find something
+  # red?"). Leave empty to disable VLM examination; object detection is used
+  # instead. Pull the model first, e.g. "ollama pull llava:7b" or
+  # "ollama pull qwen2.5vl:7b".
+  vlm_model: ""
+  vlm_timeout_sec: 90
+
 # Face recognition (ArcFace) over the shared Pi camera feed.
 # Silent by design: no TTS, no sounds, no pop-ups.
 face_recognition:

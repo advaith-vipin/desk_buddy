@@ -12,9 +12,10 @@ A voice assistant that keeps speech, reminders, camera processing, and conversat
 - **Background scheduler** — Speaks reminders when due, waits for current turn to finish
 - **Photo gallery** — Every picture is saved to `captured_photos/` with a date/time filename; browse thumbnails, view, delete one, or delete all (with confirmation) from the Photos tab
 - **Safe AI photo tools** — The LLM can take pictures and manage photos only through validated application functions, with confirmation required before bulk deletion
-- **Live camera tools for every provider** — `get_camera_snapshot`, `find_objects_in_camera`, `get_camera_status`, `open_camera`, and `close_camera` are available to every tool-capable LLM; image-capable providers also receive the latest frame, while all providers get structured detections
-- **DEIMv2 DINOv3-X object detection** — Largest verified DEIMv2 checkpoint (DINOv3, COCO classes only, 640×640, ~51 M parameters). Exact Hugging Face Transformers model; CPU inference with a configurable confidence threshold. Asks like “Can you find my phone?” search several live frames and report an approximate position without inventing identifications
-- **On-demand model management** — Qwen, DEIMv2, and face models load only when needed, share counted leases, and unload when idle so a Raspberry Pi does not keep everything in RAM
+- **Live camera tools for every provider** — `get_camera_snapshot`, `find_objects_in_camera`, `examine_camera_image`, `get_camera_status`, `open_camera`, and `close_camera` are available to every tool-capable LLM; image-capable providers also receive the latest frame, while all providers get structured detections
+- **Expanded general object recognition** — The DEIMv2 DINOv3-X detector (80 COCO categories) stays the primary, always-consulted detector. When a requested object is outside those categories, or the primary detector cannot find it, Desk Buddy automatically falls back to Grounding DINO (open vocabulary: anything you can name in plain English — batteries, chargers, cables, tools, plants, fruit, ...). Results from both models are merged, near-duplicate boxes removed, and only the best-supported match is reported, with uncertainty explained instead of guessed.
+- **Vision-language model** — `examine_camera_image` answers scene and attribute questions ("what objects are on my desk?", "find something red", "is there an animal?") through a vision-language model on Ollama (for example `llava:7b` or `qwen2.5vl:7b`); when no vision model is configured, it falls back to object detection and says so.
+- **On-demand model management** — Qwen, DEIMv2, Grounding DINO, and face models load only when needed, share counted leases, and unload when idle so a Raspberry Pi does not keep everything in RAM. Grounding DINO is never preloaded at startup.
 - **Model failover** — Local Ollama models are tried in priority order; a model that fails to load is skipped automatically, preserving conversation history
 - **Privacy-first audio** — No audio saved to disk and no transcripts logged; only chat text is sent to the conversation model
 
@@ -50,7 +51,7 @@ You can also enable, disable, reorder, and test the local models in the GUI's
 - **Microphone** (tested with built-in and USB mics)
 - **Audio output** (speakers/headphones)
 - **~8 GB disk space** for local models
-- **~1 GB extra** for PyTorch/Transformers and the DEIMv2 DINOv3-X weights (~205 MB checkpoint)
+- **~1 GB extra** for PyTorch/Transformers and the DEIMv2 DINOv3-X weights (~205 MB checkpoint); Grounding DINO-tiny (~235 MB) is downloaded only on first use for open-vocabulary searches
 - **Ollama** running locally (no cloud key required)
 
 ### System Dependencies
@@ -129,6 +130,13 @@ vision:
   min_scene_sharpness: 20         # out-of-focus frames are reported as unreliable
   num_threads: 2                   # Pi 5 CPU sweet spot
   search_attempts: 3               # newer frames tried by find_objects_in_camera
+  grounding_dino_model_repo: "IDEA-Research/grounding-dino-tiny"
+  grounding_dino_model_path: "./models/grounding_dino"
+  grounding_dino_box_threshold: 0.30
+  grounding_dino_text_threshold: 0.25
+  grounding_dino_max_results: 8    # open-vocabulary fallback; on demand only
+  vlm_model: ""                    # e.g. "llava:7b" or "qwen2.5vl:7b" via Ollama
+  vlm_timeout_sec: 90              # vision-language model examination timeout
 ```
 
 ### Local Models and Failover
@@ -213,6 +221,29 @@ stays open. The model object and its tensors are released and the status line
 reports `unloaded`. The PyTorch runtime itself stays mapped (roughly 0.8 GB RSS
 on a Pi 5) so the next load is fast; that library memory is not model state.
 
+#### Open vocabulary (Grounding DINO)
+
+For anything outside the 80 COCO categories — a battery, charger, cable,
+screwdriver, house plant, fruit, tool, ... — Desk Buddy automatically loads
+Grounding DINO (`IDEA-Research/grounding-dino-tiny`, ~235 MB, CPU only) on
+demand and asks it about the latest camera frame in plain words. Grounding DINO
+is never preloaded at startup; it is leased from the same model manager, so it
+shares RAM with DEIMv2 and is unloaded when idle. When both models see the same
+object the boxes are merged and de-duplicated, and the result says which model(s)
+supported the identification. Grounding DINO does not identify species: a plant
+is reported as "a plant", never as a specific kind.
+
+#### Vision-language model (VLM)
+
+`examine_camera_image` handles scene-level questions — colours, counts, "what
+objects are on my desk?", "find something red", "is there an animal?" — through
+a vision-language model on Ollama (for example `ollama pull llava:7b` or
+`ollama pull qwen2.5vl:7b`), configured with `vision.vlm_model`. The prompt
+instructs the model to say where things are and to admit uncertainty instead of
+guessing a species or exact model number. When no vision model is configured or
+reachable, Desk Buddy falls back to object detection and reports exactly what it
+can (and cannot) see.
+
 ### Environment Variables
 
 Override config without editing the file:
@@ -277,6 +308,11 @@ DESKBUDDY_LOG_LEVEL=DEBUG          # Logging verbosity
 | "Open the camera" / "Close the camera" | Controls the live preview |
 | "Is the camera running?" | Reports camera status |
 | "Can you find my phone?" | Searches several newer camera frames and reports an approximate position |
+| "Find a battery" / "Where is my charger?" | Tries the 80-category detector first, then Grounding DINO for anything it cannot name |
+| "Can you see any flowers?" | Open-vocabulary search for plants, fruit, animals, tools and more |
+| "Find something red." | Scene question answered by the vision-language model, or detection when no vision model is available |
+| "What objects are on my desk?" | Examines the camera view and lists what is visible and where |
+| "Is there an animal in the camera?" | Looks for animals and reports an approximate position |
 | "What can you see?" | Captures the latest frame and reports structured detections |
 | "Which AI model are you using?" | Reports the active provider/model |
 

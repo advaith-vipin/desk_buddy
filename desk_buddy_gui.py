@@ -705,9 +705,21 @@ class DeskBuddyGUI:
         ).grid(row=6, column=0, columnspan=2, sticky="w", pady=(4, 2))
 
         ttk.Label(
+            parent,
+            text=(
+                "Open vocabulary: Grounding DINO is loaded on demand for "
+                "objects outside the 80 COCO categories (batteries, chargers, "
+                "tools, plants, ...); it shares RAM with DEIMv2 and unloads "
+                "when idle. The vision-language model (vision.vlm_model in "
+                "config.yaml) examines the camera view for scene questions."
+            ),
+            foreground="#666666",
+        ).grid(row=7, column=0, columnspan=2, sticky="w", pady=(4, 2))
+
+        ttk.Label(
             parent, text="Loaded models (shared, on demand):",
             font=("Helvetica", 9, "bold"),
-        ).grid(row=7, column=0, columnspan=2, sticky="w", pady=(8, 2))
+        ).grid(row=8, column=0, columnspan=2, sticky="w", pady=(8, 2))
         ttk.Label(
             parent,
             textvariable=self.model_status_var,
@@ -753,7 +765,8 @@ class DeskBuddyGUI:
             text=(
                 "Camera commands understood by voice and text:\n"
                 "open camera, close camera, take a picture, save the picture, "
-                "what do you see."
+                "what do you see, find <any object>, what objects are on my "
+                "desk, find something red."
             ),
             foreground="#666666",
             justify=tk.LEFT,

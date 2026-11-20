@@ -30,6 +30,7 @@ import numpy as np
 
 from desk_buddy.camera_service import camera_service
 from desk_buddy.models.manager import MODEL_DEIMV2, get_model_manager
+from desk_buddy.vision.grounding_dino import get_grounding_dino_detector
 from desk_buddy.photos.tools import ToolDefinition, _object_schema
 from desk_buddy.utils.config import config
 from desk_buddy.utils.logging import logger
@@ -38,30 +39,41 @@ from desk_buddy.vision.object_detector import (
     get_object_detector,
     map_label,
     resolve_requested_label,
-    supported_labels,
+)
+from desk_buddy.vision.unified_search import (
+    GROUNDING_NAME,
+    UnifiedObjectSearch,
+    plan_search,
+    _label_matches_request,
 )
 
 TOOL_DEFINITIONS: List[ToolDefinition] = [
     ToolDefinition(
         "get_camera_snapshot",
         "Capture the latest Desk Buddy camera frame. Returns an image when the "
-        "active provider supports image input, plus structured DEIMv2 object "
+        "active provider supports image input, plus structured object "
         "detections (labels, confidence scores, bounding boxes). Use this "
         "whenever you need to look at the desk or answer a visual question.",
         _object_schema({}),
     ),
     ToolDefinition(
         "find_objects_in_camera",
-        "Look for one object in the live camera view using DEIMv2 COCO "
-        "detection. Can retry with newer frames. Returns whether it was "
-        "found, a confidence score, an approximate position (left/center/"
-        "right, top/middle/bottom) and the other objects currently visible. "
-        "Only the 80 COCO categories are supported; never claim to identify "
-        "an arbitrary object.",
+        "Look for one object in the live camera view. The 80-category object "
+        "detector (DEIMv2 DINOv3-X) is tried first; if the requested object is "
+        "not one of those categories, or it cannot be found, the open-vocabulary "
+        "model (Grounding DINO) is asked about the same view and the results "
+        "are combined and de-duplicated. Can retry with newer frames. Returns "
+        "whether it was found, which model found it, a confidence score, an "
+        "approximate position (left/center/right, top/middle/bottom), how many "
+        "matching objects there are and the other objects currently visible. "
+        "Supports anything you can name in plain English: phones, cups, "
+        "laptops, plants, batteries, chargers, cables, tools, fruit, animals, "
+        "furniture and more. Never invent an identification: report honestly "
+        "when nothing is found.",
         _object_schema({
             "object": {
                 "type": "string",
-                "description": "The object the user asked for, e.g. phone, cup, person, laptop, tv.",
+                "description": "The object the user asked for, e.g. phone, cup, person, laptop, tv, plant, battery, screwdriver.",
             },
             "min_confidence": {
                 "type": "number",
@@ -76,6 +88,23 @@ TOOL_DEFINITIONS: List[ToolDefinition] = [
                 "description": "How many newer camera frames to try (default 3).",
             },
         }, required=["object"]),
+    ),
+    ToolDefinition(
+        "examine_camera_image",
+        "Examine the current camera view to answer a question about what is "
+        "visible: colours, counts, positions, scenes or attributes (for "
+        "example 'what objects are on my desk?', 'find something red', "
+        "'is there an animal?', 'describe the view'). Uses a vision-language "
+        "model (Ollama) when one is configured and reachable; otherwise falls "
+        "back to object detection and reports what it can see honestly. "
+        "Prefer find_objects_in_camera when the user is asking for one specific "
+        "named object.",
+        _object_schema({
+            "question": {
+                "type": "string",
+                "description": "What to look for or understand about the image, e.g. 'what objects are on the desk?'",
+            },
+        }, required=["question"]),
     ),
     ToolDefinition(
         "get_camera_status",
@@ -379,6 +408,8 @@ class CameraToolExecutor:
                 return self._snapshot()
             if name == "find_objects_in_camera":
                 return self._find_object(args or {})
+            if name == "examine_camera_image":
+                return self._examine_image(args or {})
             if name == "get_camera_status":
                 return self._status()
             if name == "open_camera":
@@ -433,6 +464,7 @@ class CameraToolExecutor:
             object_count = int(stats.get("object_count") or 0)
         else:
             object_count = 0
+        grounding = get_grounding_dino_detector().status()
         return {
             "ok": True,
             "camera": state,
@@ -445,11 +477,15 @@ class CameraToolExecutor:
             "inference_ms": stats.get("inference_ms", 0.0),
             "object_count": object_count,
             "detections": detections[:12],
+            "open_vocabulary_model": grounding["model"],
+            "open_vocabulary_loaded": grounding["loaded"],
             "message": (
                 f"The camera is {state.get('state', 'unknown')}; "
                 f"object detection is {'on' if detection_enabled else 'off'}; "
                 f"{MODEL_DISPLAY_NAME} is "
-                f"{'loaded' if model_loaded else 'unloaded'}."
+                f"{'loaded' if model_loaded else 'unloaded'}; "
+                f"open-vocabulary detection ({GROUNDING_NAME}) is "
+                f"{'available' if grounding['files_present'] else 'not downloaded yet'}."
             ),
         }
 
@@ -565,22 +601,6 @@ class CameraToolExecutor:
         if not request:
             return {"ok": False, "error": "No object was specified."}
 
-        label, supported = resolve_requested_label(request)
-        if not supported or not label:
-            return {
-                "ok": True,
-                "found": False,
-                "supported": False,
-                "requested": request,
-                "message": (
-                    f"I can't reliably identify '{request}' because DEIMv2 is "
-                    "trained on the 80 common COCO categories only. Try asking "
-                    "for something like a phone, cup, bottle, laptop, chair, "
-                    "person, book, keyboard, tv or remote."
-                ),
-                "supported_examples": supported_labels()[:20],
-            }
-
         try:
             attempts = int(args.get("attempts") or config.get(
                 "vision", "search_attempts", 3))
@@ -594,138 +614,326 @@ class CameraToolExecutor:
                 threshold = max(0.05, min(0.99, float(args["min_confidence"])))
             except (TypeError, ValueError):
                 threshold = None
-        if threshold is None:
-            try:
-                threshold = float(config.get("vision", "score_threshold", 0.25))
-            except (TypeError, ValueError):
-                threshold = 0.25
 
         state = self._camera_state()
         if not state.get("running"):
             opened = self._open()
             state = opened.get("camera") or self._camera_state()
 
-        # Keep the model loaded for the whole search (multiple frames), and
-        # release it afterwards so it unloads unless continuous detection is on.
+        plan = plan_search(request)
+
+        # Collect fresh frames, stopping early once the primary detector has
+        # found the requested COCO object.  The unified search then merges the
+        # primary detector with Grounding DINO (open vocabulary) and removes
+        # near-duplicate boxes.
+        frames: List[Any] = []
+        last_frame = None
+        last_scene: dict = {}
+        for _ in range(attempts):
+            frame = self._wait_for_frame(timeout=2.5)
+            if frame is None:
+                break
+            last_frame = frame
+            last_scene = _scene_quality(frame)
+            frames.append(frame)
+            if plan.use_primary and plan.label:
+                try:
+                    probe = self._detector.detect(frame, threshold=threshold)
+                except Exception:
+                    probe = []
+                if any(
+                    _label_matches_request(
+                        str(d.get("label") or ""), plan.label
+                    )
+                    for d in probe
+                ):
+                    break
+
+        if not frames:
+            return {
+                "ok": True,
+                "found": False,
+                "supported": plan.supported,
+                "requested": request,
+                "label": plan.label,
+                "error": "The camera is not producing frames.",
+                "message": "The camera is not producing frames yet.",
+                "attempts": 0,
+                "detections": [],
+                "visible_objects": [],
+                "scene": last_scene,
+                "sources": [],
+            }
+
+        # The executor's detector is used so tests (and the GUI host) can
+        # inject a fake detector; Grounding DINO uses the shared instance.
+        # Keep the primary detector loaded for the whole search, then release
+        # so it unloads unless continuous detection is using it.
         lease = None
         try:
             lease = get_model_manager().acquire(
-                MODEL_DEIMV2, f"search: {label}"
+                MODEL_DEIMV2, f"search: {request}"
             )
         except Exception as exc:
             return {
                 "ok": False,
                 "found": False,
+                "supported": plan.supported,
                 "requested": request,
-                "label": label,
+                "label": plan.label,
                 "error": f"Object detection is unavailable: {exc}",
                 "message": (
                     "I couldn't load the object detector, so I can't search "
                     "the camera right now."
                 ),
+                "attempts": len(frames),
             }
-
-        found = None
-        seen_labels: List[str] = []
-        attempts_used = 0
-        all_detections: List[dict] = []
-        last_frame = None
-        last_scene: dict = {}
-        retry_delay = max(0.0, float(config.get(
-            "vision", "search_retry_sec", 0.6)))
         try:
-            for attempt in range(attempts):
-                attempts_used = attempt + 1
-                frame = self._wait_for_frame(timeout=2.5)
-                if frame is None:
-                    time.sleep(retry_delay)
-                    continue
-                last_frame = frame
-                last_scene = _scene_quality(frame)
-                detections = self._detector.detect(frame, threshold=threshold)
-                all_detections = detections
-                for det in detections:
-                    det_label = map_label(str(det.get("label") or ""))
-                    if det_label not in seen_labels:
-                        seen_labels.append(det_label)
-                    if det_label == label and found is None:
-                        found = det
-                if found is not None:
-                    break
-                if attempt + 1 < attempts:
-                    time.sleep(retry_delay)
+            search = UnifiedObjectSearch(primary=self._detector)
+            result = search.search(frames, request, attempts=attempts,
+                                   min_confidence=threshold)
         finally:
             if lease is not None:
                 lease.release()
 
-        if found is not None:
-            score = float(found.get("score") or 0.0)
-            scene = last_scene or _scene_quality(last_frame)
-            enriched_found = _enrich_detection(found, scene, all_detections)
-            position = enriched_found["position"]
-            message = _confidence_sentence(
-                map_label(str(found.get("label") or label)), score, position
-            )
-            if not scene["usable"] and scene["detail"]:
-                message += (
-                    f" The view is {scene['detail']}, so I might be wrong."
-                )
-            enriched_all = [
-                _enrich_detection(det, scene, all_detections)
-                for det in all_detections
-            ]
-            result = {
-                "ok": True,
-                "found": True,
-                "supported": True,
-                "requested": request,
-                "label": map_label(str(found.get("label") or label)),
-                "score": round(score, 4),
-                "box": found.get("box"),
-                "position": position,
-                "partially_obstructed": enriched_found["partially_obstructed"],
-                "clear_to_identify": enriched_found["clear_to_identify"],
-                "multiple_same_category": enriched_found[
-                    "multiple_same_category"],
-                "same_category_count": enriched_found["same_category_count"],
-                "attempts": attempts_used,
-                "visible_objects": seen_labels,
-                "detections": enriched_all,
-                "scene": scene,
-                "message": message,
-            }
-            return self._attach_frame(result, last_frame)
+        # Enrich matches with position, size, obstruction and clarity.
+        enriched = [
+            _enrich_detection(det, last_scene, result.detections)
+            for det in result.detections
+        ]
+        best = enriched[0] if enriched else None
+        position = best["position"] if best else {
+            "horizontal": "unknown", "vertical": "unknown",
+            "description": "somewhere in the camera view",
+            "relative_size": 0.0, "size": "unknown",
+        }
 
-        scene = last_scene or _scene_quality(last_frame)
-        visible = (
-            "Right now I can see: " + ", ".join(seen_labels) + "."
-            if seen_labels else
-            "I don't see any clearly identifiable objects in the current view."
+        message = self._find_object_message(
+            request, result, best, last_scene or _scene_quality(last_frame)
         )
-        if not scene["usable"] and scene["detail"]:
-            advice = (
-                f" The view is {scene['detail']}, so I might be missing it; "
-                "try better lighting or bringing the object closer."
+
+        out = {
+            "ok": True,
+            "found": result.found,
+            "supported": result.supported,
+            "open_vocabulary": bool(
+                not result.supported and result.found
+            ),
+            "requested": request,
+            "label": result.label,
+            "score": result.score,
+            "box": result.box,
+            "position": position,
+            "count": result.count,
+            "detections": enriched,
+            "visible_objects": result.visible_objects,
+            "scene": last_scene or _scene_quality(last_frame),
+            "sources": result.sources,
+            "attempts": len(frames),
+            "note": result.note,
+            "message": message,
+        }
+        if best is not None:
+            out["partially_obstructed"] = best["partially_obstructed"]
+            out["clear_to_identify"] = best["clear_to_identify"]
+            out["multiple_same_category"] = best["multiple_same_category"]
+            out["same_category_count"] = best["same_category_count"]
+        return self._attach_frame(out, last_frame)
+
+    @staticmethod
+    def _find_object_message(request: str, result: Any,
+                             best: Optional[dict], scene: dict) -> str:
+        """Plain-language result; honest about uncertainty, never guessing."""
+        if not result.found:
+            visible = (
+                "Right now I can see: " + ", ".join(result.visible_objects) + "."
+                if result.visible_objects else
+                "I don't see any clearly identifiable objects in the current view."
+            )
+            if not scene.get("usable") and scene.get("detail"):
+                advice = (
+                    f" The view is {scene['detail']}, so I might be missing it; "
+                    "try better lighting or bringing the object closer."
+                )
+            else:
+                advice = " Try moving it closer to the camera or improving the lighting."
+            if not result.supported:
+                lead = (
+                    f"The 80-category detector doesn't cover '{request}', and "
+                    f"the open-vocabulary model didn't find it either. "
+                )
+            else:
+                lead = f"I can't see your {request} right now."
+            return lead + advice + " " + visible
+
+        score = float(result.score or 0.0)
+        percent = int(round(score * 100))
+        confident_at = float(config.get("vision", "confident_threshold", 0.45))
+        position = result.position or {}
+        if score >= confident_at:
+            message = (
+                f"I found a {result.label} "
+                f"{position.get('description', 'in the camera view')} "
+                f"({percent}% confidence)."
             )
         else:
-            advice = " Try moving it closer to the camera or improving the lighting."
-        enriched_all = [
-            _enrich_detection(det, scene, all_detections)
-            for det in all_detections
-        ]
-        result = {
+            message = (
+                f"I might see a {result.label} "
+                f"{position.get('description', 'in the camera view')}, but I'm "
+                f"only {percent}% confident, so I can't be sure."
+            )
+        if result.note:
+            message += " " + result.note
+        if not scene.get("usable") and scene.get("detail"):
+            message += f" The view is {scene['detail']}, so I might be wrong."
+        count = int(result.count or 1)
+        if count > 1:
+            message += f" I see {count} matching objects in total."
+        return message
+
+    # ---------------------------------------------------------- examine image
+    def _examine_image(self, args: Dict[str, Any]) -> dict:
+        """Answer a scene/attribute question about the current camera view."""
+        question = str(args.get("question") or "").strip()
+        if not question:
+            return {"ok": False, "error": "No question was specified."}
+
+        state = self._camera_state()
+        if not state.get("running"):
+            opened = self._open()
+            state = opened.get("camera") or self._camera_state()
+
+        frame = self._wait_for_frame(timeout=4.0)
+        if frame is None:
+            return {
+                "ok": False,
+                "error": "The camera is not producing frames yet.",
+                "camera": state,
+            }
+
+        scene = _scene_quality(frame)
+        image_b64 = self._encode_frame(frame)
+        detections, _ = self._detections_for_frame(frame)
+        enriched = [_enrich_detection(det, scene, detections) for det in detections]
+        labels: List[str] = []
+        for det in enriched:
+            label = det.get("label")
+            if label and label not in labels:
+                labels.append(label)
+
+        vlm_model = str(config.get("vision", "vlm_model", "") or "").strip()
+        try:
+            timeout = max(5.0, float(config.get("vision", "vlm_timeout_sec", 90)))
+        except (TypeError, ValueError):
+            timeout = 90.0
+
+        answer = None
+        if vlm_model and image_b64:
+            answer = self._ask_vision_model(vlm_model, question, image_b64, timeout)
+
+        if answer:
+            return {
+                "ok": True,
+                "question": question,
+                "method": "vision-language-model",
+                "model": vlm_model,
+                "answer": answer,
+                "message": answer,
+                "detections": enriched,
+                "object_count": len(enriched),
+                "labels": labels,
+                "scene": scene,
+                "width": int(frame.shape[1]),
+                "height": int(frame.shape[0]),
+                "image_mime": "image/jpeg",
+                "_image_base64": image_b64,
+                "captured_at": datetime.now().isoformat(timespec="seconds"),
+            }
+
+        # VLM unavailable: describe what the object detectors found, honestly.
+        if labels:
+            counts: Dict[str, int] = {}
+            for det in enriched:
+                label = det.get("label")
+                counts[label] = counts.get(label, 0) + 1
+            parts = [
+                f"{n} {label}" if n > 1 else label
+                for label, n in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))
+            ]
+            message = (
+                "I can't examine the image with a vision model "
+                f"({vlm_model or 'none configured'}); based on object detection "
+                f"I can see: {', '.join(parts[:6])}."
+            )
+            if len(parts) > 6:
+                message += f" and {len(parts) - 6} more."
+            if not scene.get("usable") and scene.get("detail"):
+                message += f" The view is {scene['detail']}, so this may be unreliable."
+        else:
+            message = (
+                "I can't examine the image with a vision model, and object "
+                "detection didn't find anything clearly identifiable."
+            )
+            if not scene.get("usable") and scene.get("detail"):
+                message += f" The view is {scene['detail']}."
+        return {
             "ok": True,
-            "found": False,
-            "supported": True,
-            "requested": request,
-            "label": label,
-            "attempts": attempts_used,
-            "visible_objects": seen_labels,
-            "detections": enriched_all,
+            "question": question,
+            "method": "object-detection-fallback",
+            "model": MODEL_DISPLAY_NAME,
+            "answer": message,
+            "message": message,
+            "detections": enriched,
+            "object_count": len(enriched),
+            "labels": labels,
             "scene": scene,
-            "message": f"I can't see your {request} right now.{advice} " + visible,
+            "vision_model_unavailable": True,
+            "width": int(frame.shape[1]),
+            "height": int(frame.shape[0]),
+            "image_mime": "image/jpeg",
+            "_image_base64": image_b64,
+            "captured_at": datetime.now().isoformat(timespec="seconds"),
         }
-        return self._attach_frame(result, last_frame)
+
+    def _ask_vision_model(self, model: str, question: str,
+                          image_b64: str, timeout: float) -> Optional[str]:
+        """Ask an Ollama vision-language model about the camera frame.
+
+        Returns the answer text, or None when Ollama or the model is not
+        reachable.  Never raises: the caller falls back to detection.
+        """
+        import json
+        import urllib.error
+        import urllib.request
+
+        host = str(config.get("llm", "ollama_host", "http://localhost:11434")).rstrip("/")
+        prompt = (
+            "You are Desk Buddy's visual assistant. Answer the question about "
+            "the attached camera image directly and honestly. Say what you can "
+            "see and where it is (left, center, right, approximate distance), "
+            "and say when you are unsure. Do not guess a species, exact model "
+            "number or anything you cannot see. Keep the answer short."
+            f"\n\nQuestion: {question}"
+        )
+        payload = {
+            "model": model,
+            "messages": [{"role": "user", "content": prompt, "images": [image_b64]}],
+            "stream": False,
+        }
+        try:
+            req = urllib.request.Request(
+                f"{host}/api/chat",
+                data=json.dumps(payload).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=timeout) as response:
+                data = json.loads(response.read() or b"{}")
+            answer = str((data.get("message") or {}).get("content") or "").strip()
+            return answer or None
+        except Exception as exc:
+            logger.warning("Vision-language model %s failed: %s", model, exc)
+            return None
 
     @classmethod
     def _attach_frame(cls, result: dict, frame) -> dict:

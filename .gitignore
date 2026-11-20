@@ -26,8 +26,9 @@ captured_photos/*
 data/ai_provider_keys.json
 data/ai_providers.json
 
-# Downloaded model weights (large, re-downloadable)
-models/
+# Downloaded model weights (large, re-downloadable) — anchored at the project
+# root so the desk_buddy/models package source stays tracked.
+/models/
 
 # macOS
 .DS_Store

@@ -672,6 +672,13 @@ class DeskBuddy:
         r"calendar|schedule|message|messages)\b",
         flags=re.IGNORECASE,
     )
+    # "find something red" / "anything blue" are attribute questions about the
+    # view, not requests for one concrete object.
+    _VAGUE_OBJECT_RE = re.compile(
+        r"^\s*(something|anything|stuff|things)\b"
+        r"|\b(red|blue|green|yellow|orange|pink|purple|black|white|brown|grey|gray)\s+(something|anything|stuff|things)\b",
+        flags=re.IGNORECASE,
+    )
 
     def _looks_like_visual_request(self, text: str) -> bool:
         """Whether the user is asking about what the camera can see."""
@@ -736,18 +743,61 @@ class DeskBuddy:
             lowered,
         ))
         if wants_scene:
-            result = tools.execute("get_camera_snapshot", {})
+            result = tools.execute(
+                "examine_camera_image",
+                {"question": self._scene_question(text)},
+            )
             return str(result.get("message") or "")
 
         obj = self._extract_camera_object(text)
         if not obj:
             return None
+        if self._VAGUE_OBJECT_RE.search(obj or ""):
+            # "find something red", "anything blue" — an attribute question,
+            # not a concrete object: examine the view instead.
+            result = tools.execute(
+                "examine_camera_image",
+                {"question": f"Look for {obj} in the camera image and describe where it is."},
+            )
+            return str(result.get("message") or "")
         result = tools.execute(
             "find_objects_in_camera",
             {"object": obj, "attempts": int(config.get(
                 "vision", "search_attempts", 3))},
         )
         return str(result.get("message") or "")
+
+    @staticmethod
+    def _scene_question(text: str) -> str:
+        """Build a vision-model question from a scene-style request."""
+        lowered = (text or "").lower()
+        if re.search(r"\bhow many\b|\bcount\b", lowered):
+            return (
+                "Count every object visible in the camera image and list "
+                "each one with its approximate position (left, center, right)."
+            )
+        if any(colour in lowered for colour in (
+                "red", "blue", "green", "yellow", "orange", "pink",
+                "purple", "black", "white", "brown", "grey", "gray")):
+            return (
+                "Find anything in the camera image matching the colours the "
+                "user asked about. Describe each coloured object and where it "
+                "is; say if you are unsure."
+            )
+        if re.search(r"\banimal\b|\bbird\b|\bcreature\b", lowered):
+            return (
+                "Look for animals, birds or other creatures in the camera "
+                "image. Say whether you can see one and where it is."
+            )
+        if "desk" in lowered:
+            return (
+                "Describe everything on the desk in the camera image: what "
+                "objects are present and where each one is."
+            )
+        return (
+            "Describe everything you can see in the camera view: what objects "
+            "are present and where each one is."
+        )
 
     def _tool_messages(self, text: str) -> list:
         """Conversation history for the tool loop (one message list)."""
@@ -774,13 +824,21 @@ class DeskBuddy:
             "control the camera, look at live frames and manage the user's "
             "captured photos through the provided tools. Use "
             "get_camera_snapshot whenever you need to see the desk. Use "
-            "find_objects_in_camera for questions like 'can you find my "
-            "phone?'; it searches several newer frames and reports an "
-            "approximate position. The detector only knows the 80 COCO "
-            "categories, so never invent an identification: if a result is "
-            "unsupported or uncertain, say so and ask the user to move the "
-            "object closer or improve the lighting. Report only objects in "
-            "the structured result or image. You can also use web_search and "
+            "find_objects_in_camera when the user is asking for one specific "
+            "object ('where is my charger?', 'can you see a plant?'): it tries "
+            "the 80-category detector first and, for anything else (batteries, "
+            "cables, tools, plants, fruit, ...), the open-vocabulary model "
+            "(Grounding DINO), then reports the best match with an approximate "
+            "position and how many matching objects it sees. Never invent an "
+            "identification: if a result is unsupported or uncertain, say so "
+            "and suggest better lighting or moving the object closer. Use "
+            "examine_camera_image for questions about the scene, colours, "
+            "counts or attributes ('what objects are on my desk?', 'find "
+            "something red', 'is there an animal?'): it examines the latest "
+            "camera frame with a vision-language model when one is available "
+            "and otherwise reports what object detection found. Report only "
+            "objects in the structured tool results or the image. You can also "
+            "use web_search and "
             "fetch_webpage for current or external facts. Always call a tool "
             "when the user asks for an action; never claim a photo was taken, "
             "shown or deleted without a successful tool result. Only photos "

@@ -22,6 +22,7 @@ class FakeCameraTools:
             "get_camera_status": "The camera is running.",
             "open_camera": "The camera is running.",
             "close_camera": "The camera is closed.",
+            "examine_camera_image": "I can see a cell phone on the desk.",
         }
         return {"ok": True, "message": messages.get(name, "")}
 
@@ -67,7 +68,17 @@ def test_camera_fallback_handles_status_and_scene_questions():
     assert buddy.camera_tools.calls[-1][0] == "get_camera_status"
 
     buddy._camera_fallback("what do you see?")
-    assert buddy.camera_tools.calls[-1][0] == "get_camera_snapshot"
+    assert buddy.camera_tools.calls[-1][0] == "examine_camera_image"
+
+
+def test_camera_fallback_routes_attribute_questions_to_examine():
+    buddy = make_buddy()
+
+    buddy._camera_fallback("find something red")
+    assert buddy.camera_tools.calls[-1][0] == "examine_camera_image"
+    assert buddy.camera_tools.calls[-1][1]["question"] == (
+        "Look for something red in the camera image and describe where it is."
+    )
 
 
 class _FakeGui:

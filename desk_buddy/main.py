@@ -188,6 +188,12 @@ class DeskBuddy:
         # the normal reminder/chat path handle the text.
         self.camera_command_handler: Optional[Callable[[str], Optional[str]]] = None
 
+        # Optional callable installed by the GUI. It receives each cleaned
+        # utterance and, when Desk Buddy is waiting for the user to name an
+        # unfamiliar object (curiosity), saves the object name to memory and
+        # returns a spoken reply. Returning None lets the normal path handle it.
+        self.curiosity_response_handler: Optional[Callable[[str], Optional[str]]] = None
+
         # Scheduler callback
         self.scheduler = get_scheduler(on_reminder_due=self._on_reminder_due, db=self.db)
 
@@ -410,6 +416,18 @@ class DeskBuddy:
                 camera_response = None
             if camera_response is not None:
                 return camera_response
+
+        # Curiosity: when Desk Buddy is waiting for the user to name an
+        # unfamiliar object, save the object name ("That's a battery" -> battery).
+        curiosity_handler = getattr(self, 'curiosity_response_handler', None)
+        if curiosity_handler is not None:
+            try:
+                curiosity_reply = curiosity_handler(cleaned)
+            except Exception as e:
+                logger.error(f"Curiosity response handler failed: {e}")
+                curiosity_reply = None
+            if curiosity_reply is not None:
+                return curiosity_reply
 
         # Explicit web searches take priority over loose photo keywords:
         # "search the web for pictures of cats" is not a gallery request.

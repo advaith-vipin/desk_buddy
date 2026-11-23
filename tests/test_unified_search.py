@@ -88,7 +88,7 @@ def test_merge_deduplicates_boxes_both_models_agree_on():
     assert len(merged) == 1
     assert merged[0]["score"] == 0.9
     assert merged[0]["models_agree"] is True
-    assert merged[0]["source_models"] == ["DEIMv2 DINOv3-X", "Grounding DINO"]
+    assert merged[0]["source_models"] == ["YOLO26n", "Grounding DINO"]
 
 
 def test_merge_keeps_boxes_that_only_one_model_sees():
@@ -132,7 +132,7 @@ def test_search_uses_primary_for_known_category():
     assert result.label == "cell phone"
     assert result.score == 0.72
     assert result.count == 1
-    assert result.sources == ["DEIMv2 DINOv3-X"]
+    assert result.sources == ["YOLO26n"]
     assert grounding.calls == 0   # primary found it, no fallback needed
 
 

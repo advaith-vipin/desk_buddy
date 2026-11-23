@@ -29,17 +29,19 @@ import cv2
 import numpy as np
 
 from desk_buddy.camera_service import camera_service
-from desk_buddy.models.manager import MODEL_DEIMV2, get_model_manager
+from desk_buddy.models.manager import MODEL_YOLO26, get_model_manager
 from desk_buddy.vision.grounding_dino import get_grounding_dino_detector
+from desk_buddy.vision.object_memory import (
+    MAX_OBJECTS,
+    crop_detection,
+    extract_object_name,
+    get_object_memory,
+)
+from desk_buddy.vision.personality import get_personality
+from desk_buddy.vision.yolo_detector import YOLO_DISPLAY_NAME, get_yolo_detector
 from desk_buddy.photos.tools import ToolDefinition, _object_schema
 from desk_buddy.utils.config import config
 from desk_buddy.utils.logging import logger
-from desk_buddy.vision.object_detector import (
-    MODEL_DISPLAY_NAME,
-    get_object_detector,
-    map_label,
-    resolve_requested_label,
-)
 from desk_buddy.vision.unified_search import (
     GROUNDING_NAME,
     UnifiedObjectSearch,
@@ -90,6 +92,30 @@ TOOL_DEFINITIONS: List[ToolDefinition] = [
         }, required=["object"]),
     ),
     ToolDefinition(
+        "learn_object",
+        "Save an object the user has taught Desk Buddy about, so it is "
+        "recognized as familiar in future camera views. Provide the object "
+        "name (e.g. 'battery') and an optional short description. The latest "
+        "camera frame is cropped around the given box (if provided) and stored "
+        "as the reference image. Returns the total number of remembered objects "
+        "(maximum 30; oldest are dropped first).",
+        _object_schema({
+            "name": {
+                "type": "string",
+                "description": "The object name, e.g. 'battery' or 'phone charger'.",
+            },
+            "description": {
+                "type": "string",
+                "description": "Optional short description of the object.",
+            },
+            "box": {
+                "type": "array",
+                "items": {"type": "number"},
+                "description": "Optional [x1, y1, x2, y2] box (0-1) of the object in the latest frame.",
+            },
+        }, required=["name"]),
+    ),
+    ToolDefinition(
         "examine_camera_image",
         "Examine the current camera view to answer a question about what is "
         "visible: colours, counts, positions, scenes or attributes (for "
@@ -123,6 +149,79 @@ TOOL_DEFINITIONS: List[ToolDefinition] = [
         "close_camera",
         "Stop the shared Desk Buddy camera safely and unload detection when it "
         "is no longer needed.",
+        _object_schema({}),
+    ),
+    ToolDefinition(
+        "cancel_operation",
+        "Cancel the current in-progress camera operation: an object search, "
+        "tracking, learning, or camera analysis. Stops immediately and returns "
+        "the camera to idle preview. Use this when you want to stop Desk Buddy "
+        "from looking for or learning about something.",
+        _object_schema({}),
+    ),
+    ToolDefinition(
+        "begin_learn_object",
+        "Stage (but do not save) an object the user has taught Desk Buddy "
+        "about. Provide the object name (e.g. 'battery') and an optional short "
+        "description. The latest camera frame is cropped around the given box "
+        "(if provided) and held as a pending reference. Returns a cancel token "
+        "and the staged count. Use confirm_learn_object to save, or "
+        "cancel_learn_object to abort before anything is written.",
+        _object_schema({
+            "name": {
+                "type": "string",
+                "description": "The object name, e.g. 'battery' or 'phone charger'.",
+            },
+            "description": {
+                "type": "string",
+                "description": "Optional short description of the object.",
+            },
+            "box": {
+                "type": "array",
+                "items": {"type": "number"},
+                "description": "Optional [x1, y1, x2, y2] box (0-1) of the object in the latest frame.",
+            },
+        }, required=["name"]),
+    ),
+    ToolDefinition(
+        "confirm_learn_object",
+        "Save a previously staged object to object memory. Provide the cancel "
+        "token returned by begin_learn_object. Returns the saved object and the "
+        "total remembered count (maximum 20; least-recently-used evicted first).",
+        _object_schema({
+            "token": {
+                "type": "string",
+                "description": "The cancel token returned by begin_learn_object.",
+            },
+        }, required=["token"]),
+    ),
+    ToolDefinition(
+        "cancel_learn_object",
+        "Cancel a staged object learn before it is saved. Provide the cancel "
+        "token returned by begin_learn_object. The staged reference image is "
+        "deleted and nothing is written to memory.",
+        _object_schema({
+            "token": {
+                "type": "string",
+                "description": "The cancel token returned by begin_learn_object.",
+            },
+        }, required=["token"]),
+    ),
+    ToolDefinition(
+        "delete_learned_object",
+        "Delete a previously learned object from memory so it is no longer "
+        "recognized. Provide the object's id (from list_learned_objects).",
+        _object_schema({
+            "object_id": {
+                "type": "string",
+                "description": "The id of the learned object to delete.",
+            },
+        }, required=["object_id"]),
+    ),
+    ToolDefinition(
+        "list_learned_objects",
+        "List all objects Desk Buddy has learned, with their names, descriptions, "
+        "last-seen times and sighting counts. Returns the count (e.g. 12/20).",
         _object_schema({}),
     ),
 ]
@@ -359,9 +458,9 @@ class DefaultCameraHost:
         return self._detection_enabled
 
     def detection_stats(self) -> dict:
-        detector = get_object_detector()
+        detector = get_yolo_detector()
         return {
-            "model": MODEL_DISPLAY_NAME,
+            "model": YOLO_DISPLAY_NAME,
             "model_loaded": detector.is_loaded,
             "inference_ms": round(detector.last_inference_ms, 1),
             "object_count": detector.last_detection_count,
@@ -369,7 +468,7 @@ class DefaultCameraHost:
         }
 
     def run_detection(self, frame, threshold: Optional[float] = None) -> List[dict]:
-        detections = get_object_detector().detect(frame, threshold=threshold)
+        detections = get_yolo_detector().detect(frame, threshold=threshold)
         with self._lock:
             self._last_detections = detections
             self._last_detection_at = time.monotonic()
@@ -381,8 +480,17 @@ class CameraToolExecutor:
 
     def __init__(self, host=None):
         self.host = host or DefaultCameraHost()
-        self._detector = get_object_detector()
+        self._detector = get_yolo_detector()
+        self._memory = get_object_memory()
         self._warned_unsupported = False
+        # Cancellation support: one in-progress operation at a time.
+        self._cancel_event = threading.Event()
+        self._active_operation: Optional[str] = None
+        # Last search target (normalized 0-1 box + label) for the GUI yellow
+        # overlay. Cleared by clear_target().
+        self._last_target_box: Optional[List[float]] = None
+        self._last_target_label: Optional[str] = None
+        self._target_lock = threading.Lock()
 
     def set_host(self, host) -> None:
         if host is not None:
@@ -408,6 +516,8 @@ class CameraToolExecutor:
                 return self._snapshot()
             if name == "find_objects_in_camera":
                 return self._find_object(args or {})
+            if name == "learn_object":
+                return self._learn_object(args or {})
             if name == "examine_camera_image":
                 return self._examine_image(args or {})
             if name == "get_camera_status":
@@ -416,6 +526,18 @@ class CameraToolExecutor:
                 return self._open()
             if name == "close_camera":
                 return self._close()
+            if name == "cancel_operation":
+                return self._cancel_operation()
+            if name == "begin_learn_object":
+                return self._begin_learn_object(args or {})
+            if name == "confirm_learn_object":
+                return self._confirm_learn_object(args or {})
+            if name == "cancel_learn_object":
+                return self._cancel_learn_object(args or {})
+            if name == "delete_learned_object":
+                return self._delete_learned_object(args or {})
+            if name == "list_learned_objects":
+                return self._list_learned_objects()
             return {"ok": False, "error": f"Unknown camera tool '{name}'."}
         except Exception as exc:
             logger.error("Camera tool %s failed: %s", name, exc)
@@ -441,7 +563,7 @@ class CameraToolExecutor:
             stats = dict(self.host.detection_stats())
         except Exception:
             stats = {
-                "model": MODEL_DISPLAY_NAME,
+                "model": YOLO_DISPLAY_NAME,
                 "model_loaded": self._detector.is_loaded,
                 "inference_ms": round(self._detector.last_inference_ms, 1),
                 "object_count": self._detector.last_detection_count,
@@ -471,7 +593,7 @@ class CameraToolExecutor:
             "state": state.get("state", "unknown"),
             "running": bool(state.get("running")),
             "detection_enabled": detection_enabled,
-            "model": stats.get("model", MODEL_DISPLAY_NAME),
+            "model": stats.get("model", YOLO_DISPLAY_NAME),
             "model_loaded": model_loaded,
             "fps": stats.get("fps", 0.0),
             "inference_ms": stats.get("inference_ms", 0.0),
@@ -482,11 +604,13 @@ class CameraToolExecutor:
             "message": (
                 f"The camera is {state.get('state', 'unknown')}; "
                 f"object detection is {'on' if detection_enabled else 'off'}; "
-                f"{MODEL_DISPLAY_NAME} is "
+                f"{YOLO_DISPLAY_NAME} is "
                 f"{'loaded' if model_loaded else 'unloaded'}; "
                 f"open-vocabulary detection ({GROUNDING_NAME}) is "
                 f"{'available' if grounding['files_present'] else 'not downloaded yet'}."
             ),
+            "personality": get_personality().status(),
+            "object_memory_count": self._memory.count(),
         }
 
     # ------------------------------------------------------------ open/close
@@ -584,7 +708,7 @@ class CameraToolExecutor:
             "detections": enriched,
             "object_count": len(enriched),
             "labels": labels,
-            "model": MODEL_DISPLAY_NAME,
+            "model": YOLO_DISPLAY_NAME,
             "inference_ms": round(inference_ms, 1),
             "scene": scene,
             "message": (
@@ -600,6 +724,27 @@ class CameraToolExecutor:
         request = str(args.get("object") or "").strip()
         if not request:
             return {"ok": False, "error": "No object was specified."}
+
+        # Only one search/track/learn at a time; reject if another is active.
+        if self._active_operation and self._active_operation != "find":
+            return {
+                "ok": False,
+                "error": f"A {self._active_operation} is already in progress. "
+                         "Cancel it first, or use cancel_operation.",
+            }
+        self._active_operation = "find"
+        self._cancel_event.clear()
+        self.clear_target()
+
+        try:
+            return self._find_object_inner(args)
+        finally:
+            self._cancel_event.clear()
+            self._active_operation = None
+
+    def _find_object_inner(self, args: Dict[str, Any]) -> dict:
+        request = str(args.get("object") or "").strip()
+        track = bool(args.get("track", False))
 
         try:
             attempts = int(args.get("attempts") or config.get(
@@ -623,13 +768,28 @@ class CameraToolExecutor:
         plan = plan_search(request)
 
         # Collect fresh frames, stopping early once the primary detector has
-        # found the requested COCO object.  The unified search then merges the
-        # primary detector with Grounding DINO (open vocabulary) and removes
-        # near-duplicate boxes.
+        # found the requested COCO object, or when cancelled.
         frames: List[Any] = []
         last_frame = None
         last_scene: dict = {}
+        found_primary = False
         for _ in range(attempts):
+            if self._cancel_event.is_set():
+                return {
+                    "ok": True,
+                    "found": False,
+                    "cancelled": True,
+                    "supported": plan.supported,
+                    "requested": request,
+                    "label": plan.label,
+                    "error": "Search cancelled.",
+                    "message": f"Search for '{request}' was cancelled.",
+                    "attempts": len(frames),
+                    "detections": [],
+                    "visible_objects": [],
+                    "scene": last_scene,
+                    "sources": [],
+                }
             frame = self._wait_for_frame(timeout=2.5)
             if frame is None:
                 break
@@ -647,6 +807,7 @@ class CameraToolExecutor:
                     )
                     for d in probe
                 ):
+                    found_primary = True
                     break
 
         if not frames:
@@ -665,14 +826,12 @@ class CameraToolExecutor:
                 "sources": [],
             }
 
-        # The executor's detector is used so tests (and the GUI host) can
-        # inject a fake detector; Grounding DINO uses the shared instance.
         # Keep the primary detector loaded for the whole search, then release
         # so it unloads unless continuous detection is using it.
         lease = None
         try:
             lease = get_model_manager().acquire(
-                MODEL_DEIMV2, f"search: {request}"
+                MODEL_YOLO26, f"search: {request}"
             )
         except Exception as exc:
             return {
@@ -701,12 +860,72 @@ class CameraToolExecutor:
             _enrich_detection(det, last_scene, result.detections)
             for det in result.detections
         ]
+        # Recognize previously learned objects: a re-sighting updates last-seen
+        # instead of duplicating, and unfamiliar objects are flagged so the
+        # assistant can ask about them.
+        if last_frame is not None:
+            for det in enriched:
+                box = det.get("box") or []
+                crop = crop_detection(last_frame, box)
+                if crop is not None:
+                    mem, _score = self._memory.recognize(crop)
+                    if mem is not None:
+                        det["label"] = mem.name
+                        det["familiar"] = True
+                        det["memory_id"] = mem.id
+                        det["sightings"] = mem.sightings
+                    else:
+                        det["familiar"] = False
         best = enriched[0] if enriched else None
         position = best["position"] if best else {
             "horizontal": "unknown", "vertical": "unknown",
             "description": "somewhere in the camera view",
             "relative_size": 0.0, "size": "unknown",
         }
+
+        # Target box for the yellow overlay: the best match's box, if found.
+        target_box = best.get("box") if best else None
+        target_label = best.get("label") if best else None
+
+        # Tracking: keep the yellow box on the object as it moves, refreshing
+        # from fresh frames until cancelled or a short time limit passes.
+        track_cancelled = False
+        if track and best is not None:
+            track_label = best.get("label")
+            deadline = time.monotonic() + 15.0
+            while not self._cancel_event.is_set() and time.monotonic() < deadline:
+                time.sleep(0.5)
+                if self._cancel_event.is_set():
+                    track_cancelled = True
+                    break
+                fresh = self._wait_for_frame(timeout=2.0)
+                if fresh is None:
+                    continue
+                try:
+                    probe = self._detector.detect(fresh, threshold=threshold)
+                except Exception:
+                    probe = []
+                matches = [
+                    d for d in probe
+                    if _label_matches_request(str(d.get("label") or ""), plan.label)
+                ]
+                if matches:
+                    matches.sort(key=lambda d: float(d.get("score") or 0.0), reverse=True)
+                    best_det = matches[0]
+                    with self._target_lock:
+                        self._last_target_box = [
+                            round(float(v), 4) for v in best_det.get("box") or []
+                        ]
+                        self._last_target_label = best_det.get("label") or track_label
+                    last_frame = fresh
+                    last_scene = _scene_quality(fresh)
+
+        # Refresh the published target box with the latest tracked position.
+        with self._target_lock:
+            if self._last_target_box is not None:
+                target_box = list(self._last_target_box)
+            if self._last_target_label is not None:
+                target_label = self._last_target_label
 
         message = self._find_object_message(
             request, result, best, last_scene or _scene_quality(last_frame)
@@ -715,6 +934,7 @@ class CameraToolExecutor:
         out = {
             "ok": True,
             "found": result.found,
+            "cancelled": track_cancelled,
             "supported": result.supported,
             "open_vocabulary": bool(
                 not result.supported and result.found
@@ -732,13 +952,274 @@ class CameraToolExecutor:
             "attempts": len(frames),
             "note": result.note,
             "message": message,
+            "memory_count": self._memory.count(),
+            "unfamiliar_count": sum(
+                1 for det in enriched if det.get("familiar") is False
+            ),
+            "familiar_objects": [
+                det["label"] for det in enriched if det.get("familiar")
+            ],
+            # Yellow target box (normalized 0-1) for the GUI overlay; only set
+            # when a search found something. The GUI draws a yellow box around
+            # this and clears it when the search ends.
+            "target_box": target_box,
+            "target_label": target_label,
+            "tracking": track,
         }
         if best is not None:
             out["partially_obstructed"] = best["partially_obstructed"]
             out["clear_to_identify"] = best["clear_to_identify"]
             out["multiple_same_category"] = best["multiple_same_category"]
             out["same_category_count"] = best["same_category_count"]
+
+        # Publish the target so the GUI can draw a yellow box while searching.
+        with self._target_lock:
+            self._last_target_box = target_box
+            self._last_target_label = target_label
+
         return self._attach_frame(out, last_frame)
+
+    def get_target_box(self) -> tuple[Optional[List[float]], Optional[str]]:
+        """Return the last search target (box, label) for the GUI overlay."""
+        with self._target_lock:
+            return (
+                list(self._last_target_box) if self._last_target_box else None,
+                self._last_target_label,
+            )
+
+    def clear_target(self) -> None:
+        """Clear the last search target (hide the yellow box)."""
+        with self._target_lock:
+            self._last_target_box = None
+            self._last_target_label = None
+
+    # ---------------------------------------------------------------- learn
+    def _learn_object(self, args: Dict[str, Any]) -> dict:
+        """Save a user-taught object to object memory."""
+        name = str(args.get("name") or "").strip()
+        if not name:
+            return {"ok": False, "error": "No object name was provided."}
+        description = str(args.get("description") or "").strip()
+
+        state = self._camera_state()
+        if not state.get("running"):
+            opened = self._open()
+            state = opened.get("camera") or self._camera_state()
+
+        frame = self._wait_for_frame(timeout=4.0)
+        if frame is None:
+            return {
+                "ok": False,
+                "error": "The camera is not producing frames yet.",
+                "message": "The camera is not producing frames yet.",
+            }
+
+        box = args.get("box")
+        crop = crop_detection(frame, box) if box else frame
+        if crop is None or crop.size == 0:
+            return {
+                "ok": False,
+                "error": "Could not crop the object from the camera frame.",
+                "message": "I couldn't crop that object from the camera view.",
+            }
+
+        try:
+            obj = self._memory.learn(name, crop, description)
+        except Exception as exc:
+            logger.error("learn_object failed: %s", exc)
+            return {"ok": False, "error": f"Could not save the object: {exc}"}
+
+        return {
+            "ok": True,
+            "name": obj.name,
+            "description": obj.description,
+            "memory_id": obj.id,
+            "count": self._memory.count(),
+            "max": 20,
+            "message": (
+                f"Oh, it's a {obj.name}! I'll remember that. "
+                f"I now know {self._memory.count()} object(s)."
+            ),
+        }
+
+    # ---------------------------------------------------------------- cancel
+    def _cancel_operation(self) -> dict:
+        """Cancel the current in-progress camera operation."""
+        was_active = bool(self._active_operation)
+        self._cancel_event.set()
+        self.clear_target()
+        # Give the operation a moment to observe the cancel and stop.
+        deadline = time.monotonic() + 1.0
+        while time.monotonic() < deadline and self._active_operation is not None:
+            time.sleep(0.05)
+        self._active_operation = None
+        self._cancel_event.clear()
+        return {
+            "ok": True,
+            "cancelled": was_active,
+            "message": (
+                "Operation cancelled." if was_active else
+                "Nothing was in progress."
+            ),
+        }
+
+    # ---------------------------------------------------------------- staged learn
+    def _begin_learn_object(self, args: Dict[str, Any]) -> dict:
+        """Stage an object learn without saving; returns a cancel token."""
+        if self._active_operation:
+            return {
+                "ok": False,
+                "error": f"A {self._active_operation} is already in progress. "
+                         "Cancel it first.",
+            }
+        name = str(args.get("name") or "").strip()
+        if not name:
+            return {"ok": False, "error": "No object name was provided."}
+        description = str(args.get("description") or "").strip()
+
+        state = self._camera_state()
+        if not state.get("running"):
+            opened = self._open()
+            state = opened.get("camera") or self._camera_state()
+
+        frame = self._wait_for_frame(timeout=4.0)
+        if frame is None:
+            return {
+                "ok": False,
+                "error": "The camera is not producing frames yet.",
+                "message": "The camera is not producing frames yet.",
+            }
+
+        box = args.get("box")
+        crop = crop_detection(frame, box) if box else frame
+        if crop is None or crop.size == 0:
+            return {
+                "ok": False,
+                "error": "Could not crop the object from the camera frame.",
+                "message": "I couldn't crop that object from the camera view.",
+            }
+
+        self._active_operation = "learn"
+        self._cancel_event.clear()
+        try:
+            token = self._memory.begin_learn(name, crop, description)
+        except Exception as exc:
+            self._active_operation = None
+            logger.error("begin_learn_object failed: %s", exc)
+            return {"ok": False, "error": f"Could not stage the object: {exc}"}
+
+        return {
+            "ok": True,
+            "name": name,
+            "description": description,
+            "token": token,
+            "count": self._memory.count(),
+            "max": 20,
+            "message": (
+                f"I've staged '{name}' to be remembered. Confirm to save it, "
+                f"or cancel to discard. Memory: {self._memory.count()}/20."
+            ),
+        }
+
+    def _confirm_learn_object(self, args: Dict[str, Any]) -> dict:
+        """Save a previously staged object to memory."""
+        token = str(args.get("token") or "").strip()
+        if not token:
+            return {"ok": False, "error": "No learn token was provided."}
+
+        try:
+            saved = self._memory.confirm_learn(token)
+        except Exception as exc:
+            logger.error("confirm_learn_object failed: %s", exc)
+            return {"ok": False, "error": f"Could not save the object: {exc}"}
+        finally:
+            if self._active_operation == "learn":
+                self._active_operation = None
+                self._cancel_event.clear()
+
+        if saved is None:
+            return {
+                "ok": False,
+                "error": "No staged learn found for that token (it may have "
+                         "expired or already been confirmed/cancelled).",
+            }
+
+        return {
+            "ok": True,
+            "name": saved["name"],
+            "description": saved["description"],
+            "memory_id": saved["id"],
+            "count": saved["count"],
+            "max": saved["max"],
+            "refreshed": saved.get("refreshed", False),
+            "message": (
+                f"Oh, it's a {saved['name']}! I'll remember that. "
+                f"I now know {saved['count']}/{saved['max']} object(s)."
+                if not saved.get("refreshed") else
+                f"I've refreshed my memory of {saved['name']}. "
+                f"I know {saved['count']}/{saved['max']} object(s)."
+            ),
+        }
+
+    def _cancel_learn_object(self, args: Dict[str, Any]) -> dict:
+        """Cancel a staged object learn before it is saved."""
+        token = str(args.get("token") or "").strip()
+        if not token:
+            return {"ok": False, "error": "No learn token was provided."}
+
+        cancelled = self._memory.cancel_learn(token)
+        if self._active_operation == "learn":
+            self._active_operation = None
+            self._cancel_event.clear()
+
+        return {
+            "ok": True,
+            "cancelled": cancelled,
+            "message": (
+                "Learn cancelled. Nothing was saved."
+                if cancelled else
+                "No staged learn to cancel."
+            ),
+        }
+
+    # ---------------------------------------------------------------- delete / list
+    def _delete_learned_object(self, args: Dict[str, Any]) -> dict:
+        object_id = str(args.get("object_id") or "").strip()
+        if not object_id:
+            return {"ok": False, "error": "No object id was provided."}
+
+        try:
+            deleted = self._memory.delete_memory(object_id)
+        except Exception as exc:
+            logger.error("delete_learned_object failed: %s", exc)
+            return {"ok": False, "error": f"Could not delete the object: {exc}"}
+
+        if not deleted:
+            return {"ok": False, "error": "No learned object with that id."}
+
+        return {
+            "ok": True,
+            "count": self._memory.count(),
+            "max": 20,
+            "message": f"Deleted the object. Memory: {self._memory.count()}/20.",
+        }
+
+    def _list_learned_objects(self) -> dict:
+        try:
+            items = self._memory.list_memories()
+        except Exception as exc:
+            logger.error("list_learned_objects failed: %s", exc)
+            return {"ok": False, "error": f"Could not list objects: {exc}"}
+
+        return {
+            "ok": True,
+            "count": self._memory.count(),
+            "max": MAX_OBJECTS,
+            "objects": items,
+            "message": (
+                f"{self._memory.count()}/{MAX_OBJECTS} objects remembered."
+            ),
+        }
 
     @staticmethod
     def _find_object_message(request: str, result: Any,
@@ -880,7 +1361,7 @@ class CameraToolExecutor:
             "ok": True,
             "question": question,
             "method": "object-detection-fallback",
-            "model": MODEL_DISPLAY_NAME,
+            "model": YOLO_DISPLAY_NAME,
             "answer": message,
             "message": message,
             "detections": enriched,

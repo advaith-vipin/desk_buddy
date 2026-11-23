@@ -29,6 +29,10 @@ data/ai_providers.json
 # Downloaded model weights (large, re-downloadable) — anchored at the project
 # root so the desk_buddy/models package source stays tracked.
 /models/
+/yolo26n.pt
+
+# Object memory runtime data (learned objects + crops)
+/data/object_memory/
 
 # macOS
 .DS_Store

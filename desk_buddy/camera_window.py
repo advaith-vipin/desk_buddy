@@ -74,6 +74,11 @@ class CameraWindow(tk.Toplevel):
         # Latest face-recognition results (normalized 0-1 boxes + labels).
         self._faces: list[dict] = []
         self._face_lock = threading.Lock()
+        # Active search target box (normalized 0-1) drawn in yellow; None when
+        # not searching/found. Drawn separately from regular detections.
+        self._target_box: Optional[list[float]] = None
+        self._target_label: Optional[str] = None
+        self._target_lock = threading.Lock()
         self._got_first_frame = False
 
         self.var_detection = tk.BooleanVar(value=self._detection_enabled)
@@ -253,6 +258,7 @@ class CameraWindow(tk.Toplevel):
                 self.canvas.tag_lower(self._image_id)
             self._draw_detections(off_x, off_y, new_w, new_h)
             self._draw_faces(off_x, off_y, new_w, new_h)
+            self._draw_target_box(off_x, off_y, new_w, new_h)
         except Exception as e:
             logger.debug(f"draw frame skipped: {e}")
 
@@ -499,3 +505,59 @@ class CameraWindow(tk.Toplevel):
         """
         with self._face_lock:
             self._faces = list(faces or [])
+
+    # ------------------------------------------------------------- target ----
+    def set_target_box(self, box: Optional[list[float]],
+                       label: Optional[str]) -> None:
+        """Set the active search target box (drawn in yellow).
+
+        Safe to call from any thread (marshals to the Tkinter main thread).
+        Pass ``None`` to clear the target.
+        """
+        with self._target_lock:
+            self._target_box = list(box) if box is not None else None
+            self._target_label = label
+
+    def clear_target_box(self) -> None:
+        """Clear the active search target box."""
+        with self._target_lock:
+            self._target_box = None
+            self._target_label = None
+
+    def _draw_target_box(self, off_x, off_y, img_w, img_h):
+        """Draw the yellow target box around the searched-for object."""
+        # Clear any previous target overlay each frame.
+        self.canvas.delete("target")
+        with self._target_lock:
+            box = self._target_box
+            label = self._target_label
+        if box is None or len(box) != 4:
+            return
+        try:
+            x1n, y1n, x2n, y2n = [float(v) for v in box]
+        except (TypeError, ValueError):
+            return
+
+        x1 = off_x + int(x1n * img_w)
+        y1 = off_y + int(y1n * img_h)
+        x2 = off_x + int(x2n * img_w)
+        y2 = off_y + int(y2n * img_h)
+        if x2 - x1 < 2 or y2 - y1 < 2:
+            return
+
+        color = "#FFD500"  # yellow target box
+        self.canvas.create_rectangle(x1, y1, x2, y2,
+                                     outline=color, width=3,
+                                     tags="target")
+        text = str(label or "target")
+        text_id = self.canvas.create_text(
+            x1 + 3, y1 + 3, text=text, anchor=tk.NW,
+            fill=color, font=('', 11, 'bold'), tags="target",
+        )
+        bbox = self.canvas.bbox(text_id)
+        if bbox:
+            bg_id = self.canvas.create_rectangle(
+                bbox[0] - 2, bbox[1] - 1, bbox[2] + 2, bbox[3] + 1,
+                fill="#000000", outline="", tags="target",
+            )
+            self.canvas.tag_lower(bg_id, text_id)

@@ -27,6 +27,7 @@ from desk_buddy.utils.config import config
 from desk_buddy.utils.logging import logger
 
 MODEL_DEIMV2 = "deimv2"
+MODEL_YOLO26 = "yolo26n"
 MODEL_GROUNDING_DINO = "grounding_dino"
 MODEL_FACE = "face_recognition"
 MODEL_LLM = "llm"
@@ -580,6 +581,18 @@ def _unload_grounding_dino(value) -> None:
     unload_grounding_dino_model(value)
 
 
+def _load_yolo26():
+    from desk_buddy.vision.yolo_detector import load_yolo_model
+
+    return load_yolo_model()
+
+
+def _unload_yolo26(value) -> None:
+    from desk_buddy.vision.yolo_detector import unload_yolo_model
+
+    unload_yolo_model(value)
+
+
 def _load_face():
     from desk_buddy.vision.face_recognition import _load_shared_model_and_detector
 
@@ -621,7 +634,14 @@ def _build_manager() -> ModelManager:
         MODEL_DEIMV2,
         _load_deimv2,
         _unload_deimv2,
-        "DEIMv2 DINOv3-X object detection (COCO, primary)",
+        "DEIMv2 DINOv3-X object detection (COCO)",
+        retry_cooldown_sec=30.0,
+    )
+    manager.register(
+        MODEL_YOLO26,
+        _load_yolo26,
+        _unload_yolo26,
+        "YOLO26n object detection (COCO, primary)",
         retry_cooldown_sec=30.0,
     )
     manager.register(

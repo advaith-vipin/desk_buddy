@@ -41,15 +41,21 @@ from desk_buddy.camera_service import camera_service
 from desk_buddy.camera_window import CameraWindow
 from desk_buddy.llm.providers import get_provider_manager
 from desk_buddy.main import DeskBuddy
-from desk_buddy.models.manager import MODEL_DEIMV2, get_model_manager
+from desk_buddy.models.manager import MODEL_YOLO26, get_model_manager
 from desk_buddy.photos.store import PhotoInfo, PhotoStorageError, get_photo_store
 from desk_buddy.photos.tools import DefaultPhotoAdapter
 from desk_buddy.utils.config import PROJECT_ROOT, config
 from desk_buddy.utils.logging import logger
 from desk_buddy.vision.face_recognition import FaceDetector
-from desk_buddy.vision.object_detector import (
-    MODEL_DISPLAY_NAME,
-    get_object_detector,
+from desk_buddy.vision.object_memory import (
+    crop_detection,
+    extract_object_name,
+    get_object_memory,
+)
+from desk_buddy.vision.personality import get_personality
+from desk_buddy.vision.yolo_detector import (
+    YOLO_DISPLAY_NAME,
+    get_yolo_detector,
 )
 
 
@@ -247,7 +253,7 @@ class DeskBuddyGUI:
         self._camera_window: Optional[CameraWindow] = None
         self._camera_generation = 0
         self._face_detector: Optional[FaceDetector] = None
-        self._object_detector = get_object_detector()
+        self._object_detector = get_yolo_detector()
         self._object_thread: Optional[threading.Thread] = None
         self._object_lease = None
         self._detection_state = "standby"
@@ -275,6 +281,11 @@ class DeskBuddyGUI:
         self._last_detections: List[dict] = []
         self._last_faces: List[dict] = []
         self._state_lock = threading.Lock()
+
+        # Curiosity: Desk Buddy may ask about unfamiliar objects it sees.
+        self._curiosity_pending: Optional[dict] = None
+        self._curiosity_lock = threading.Lock()
+        self._last_curiosity_at = 0.0
 
         # Greeting state is reset every time the camera is explicitly opened.
         self._greet_lock = threading.Lock()
@@ -387,6 +398,11 @@ class DeskBuddyGUI:
         self.photo_count_var = tk.StringVar(value="Photos: 0")
         self.model_status_var = tk.StringVar(value="Models: checking...")
         self.detection_stats_var = tk.StringVar(value="Detection: idle")
+        self.memory_count_var = tk.StringVar(value="Memory: 0/20")
+        self.current_search_var = tk.StringVar(value="Search: idle")
+        self.curiosity_var = tk.BooleanVar(
+            value=bool(config.get("personality", "enabled", True))
+        )
         self.provider_active_var = tk.StringVar(value="Active provider: checking...")
         self.provider_reason_var = tk.StringVar(value="Switch status: no switch yet.")
         self.var_provider_choice = tk.StringVar(value="")
@@ -417,6 +433,22 @@ class DeskBuddyGUI:
             controls, text="Close Camera", command=self._close_camera
         )
         self.close_camera_btn.pack(side=tk.LEFT, padx=6)
+
+        self.cancel_btn = ttk.Button(
+            controls, text="Cancel", command=self._on_cancel, state=tk.DISABLED
+        )
+        self.cancel_btn.pack(side=tk.LEFT, padx=6)
+
+        self.curiosity_chk = ttk.Checkbutton(
+            controls, text="Curious", variable=self.curiosity_var,
+            command=self._on_curiosity_toggle,
+        )
+        self.curiosity_chk.pack(side=tk.LEFT, padx=(10, 6))
+
+        self.view_memories_btn = ttk.Button(
+            controls, text="View Memories", command=self._on_view_memories
+        )
+        self.view_memories_btn.pack(side=tk.LEFT, padx=6)
 
         self.take_picture_btn = ttk.Button(
             controls, text="Take Picture", command=self._take_picture
@@ -706,6 +738,18 @@ class DeskBuddyGUI:
 
         ttk.Label(
             parent,
+            textvariable=self.memory_count_var,
+            foreground="#444444",
+        ).grid(row=7, column=0, columnspan=2, sticky="w", pady=(2, 2))
+
+        ttk.Label(
+            parent,
+            textvariable=self.current_search_var,
+            foreground="#444444",
+        ).grid(row=8, column=0, columnspan=2, sticky="w", pady=(2, 2))
+
+        ttk.Label(
+            parent,
             text=(
                 "Open vocabulary: Grounding DINO is loaded on demand for "
                 "objects outside the 80 COCO categories (batteries, chargers, "
@@ -714,23 +758,23 @@ class DeskBuddyGUI:
                 "config.yaml) examines the camera view for scene questions."
             ),
             foreground="#666666",
-        ).grid(row=7, column=0, columnspan=2, sticky="w", pady=(4, 2))
+        ).grid(row=9, column=0, columnspan=2, sticky="w", pady=(4, 2))
 
         ttk.Label(
             parent, text="Loaded models (shared, on demand):",
             font=("Helvetica", 9, "bold"),
-        ).grid(row=8, column=0, columnspan=2, sticky="w", pady=(8, 2))
+        ).grid(row=10, column=0, columnspan=2, sticky="w", pady=(8, 2))
         ttk.Label(
             parent,
             textvariable=self.model_status_var,
             foreground="#444444",
             justify=tk.LEFT,
-        ).grid(row=8, column=0, columnspan=2, sticky="w")
+        ).grid(row=11, column=0, columnspan=2, sticky="w")
 
         self.reset_greeting_btn = ttk.Button(
             parent, text="Reset Greeting State", command=self._on_reset_greeting
         )
-        self.reset_greeting_btn.grid(row=9, column=0, sticky="w", pady=(8, 2))
+        self.reset_greeting_btn.grid(row=12, column=0, sticky="w", pady=(8, 2))
 
     # ---------------------------------------------------------- advanced tab
     def _create_advanced_tab(self, parent: ttk.Frame) -> None:
@@ -1059,6 +1103,32 @@ class DeskBuddyGUI:
                 self.model_status_var.set(get_model_manager().status_text())
             except Exception:
                 self.model_status_var.set("Models: unavailable")
+            # Object memory count + current search / yellow target box.
+            try:
+                tools = self._camera_tools()
+                if tools is not None:
+                    self.memory_count_var.set(
+                        f"Memory: {tools._memory.count()}/20"
+                    )
+                    box, label = tools.get_target_box()
+                    active = bool(tools._active_operation)
+                    self.cancel_btn.config(
+                        state=tk.NORMAL if active else tk.DISABLED
+                    )
+                    if active:
+                        self.current_search_var.set(
+                            f"Search: {tools._active_operation}"
+                        )
+                    else:
+                        self.current_search_var.set("Search: idle")
+                    if self._camera_window_alive():
+                        win = self._camera_window
+                        if box is not None:
+                            win.set_target_box(box, label)
+                        else:
+                            win.clear_target_box()
+            except Exception:
+                pass
         except tk.TclError:
             pass
 
@@ -1665,6 +1735,7 @@ class DeskBuddyGUI:
             if self.buddy is None:
                 buddy = DeskBuddy(ui_callback=self._ui_event)
                 buddy.camera_command_handler = self._camera_command_from_text
+                buddy.curiosity_response_handler = self._handle_curiosity_response
                 if buddy.photo_tools is not None and self.photo_store is not None:
                     # Tools must drive the live preview and gallery, not a
                     # headless fallback.
@@ -1904,10 +1975,16 @@ class DeskBuddyGUI:
         }
 
     def _show_chat(self) -> None:
-        """Reveal the main chat window (idempotent)."""
+        """Reveal the main chat window (idempotent).
+
+        When the chat appears, close the separate camera preview window but
+        keep the shared camera running in the background so the AI can still
+        see through it for on-demand searches and snapshots.
+        """
         if self._chat_open:
             return
         self._chat_open = True
+        self._close_preview_window()
         try:
             self.root.deiconify()
             self.root.lift()
@@ -1966,6 +2043,24 @@ class DeskBuddyGUI:
         self._start_face_detection()
         self._refresh_status_now()
 
+    def _close_preview_window(self) -> None:
+        """Close only the separate camera preview window.
+
+        The shared camera keeps running in the background so the AI can still
+        see through it (on-demand searches and snapshots still work). Only the
+        preview overlay is removed.
+        """
+        window = self._camera_window
+        if window is None or not self._camera_window_alive():
+            self._camera_window = None
+            return
+        try:
+            window.stop()
+        except Exception as exc:
+            logger.debug(f"Preview close failed: {exc}")
+        self._camera_window = None
+        self._set_status("Camera preview closed (camera still running)")
+
     def _close_camera(self) -> None:
         """Close the preview and release the shared camera."""
         window = self._camera_window
@@ -1979,6 +2074,157 @@ class DeskBuddyGUI:
             logger.debug("Error closing camera window: %s", exc)
             self._on_camera_window_closed()
         self._set_status("Camera closed")
+
+    # ---------------------------------------------------------------- cancel
+    def _camera_tools(self):
+        """Return the LLM camera tool executor, if available."""
+        with self._buddy_lock:
+            buddy = self.buddy
+        if buddy is None:
+            return None
+        return getattr(buddy, "camera_tools", None)
+
+    def _on_cancel(self) -> None:
+        """Cancel the current in-progress camera operation (search/track/learn)."""
+        tools = self._camera_tools()
+        if tools is None:
+            self._set_status("No camera operation in progress.")
+            return
+        try:
+            result = tools.cancel_operation()
+        except Exception as exc:
+            logger.error("Cancel failed: %s", exc)
+            self._set_status(f"Cancel error: {exc}")
+            return
+        self.cancel_btn.config(state=tk.DISABLED)
+        self.current_search_var.set("Search: idle")
+        window = self._camera_window
+        if self._camera_window_alive():
+            try:
+                window.clear_target_box()
+            except Exception:
+                pass
+        msg = result.get("message", "Cancelled.")
+        self._set_status(msg)
+        self._append(f"Desk Buddy: {msg}\n", "system")
+
+    def _on_curiosity_toggle(self) -> None:
+        """Enable/disable the curious independent-conversation personality."""
+        enabled = bool(self.curiosity_var.get())
+        try:
+            config.set("personality", "enabled", enabled)
+            config.set("personality", "silence", not enabled)
+        except Exception as exc:
+            logger.debug("Could not toggle curiosity: %s", exc)
+        self._set_status(
+            "Curiosity on" if enabled else "Curiosity off (silenced)"
+        )
+
+    def _on_view_memories(self) -> None:
+        """Open a dialog listing learned objects with delete options."""
+        tools = self._camera_tools()
+        if tools is None:
+            self._set_status("Object memory unavailable.")
+            return
+        try:
+            result = tools.list_learned_objects()
+        except Exception as exc:
+            logger.error("List memories failed: %s", exc)
+            self._set_status(f"Memory error: {exc}")
+            return
+        if not result.get("ok"):
+            self._set_status(result.get("error", "Could not list memories."))
+            return
+
+        objects = result.get("objects", [])
+        count = result.get("count", 0)
+        maximum = result.get("max", 20)
+
+        dlg = tk.Toplevel(self.root)
+        dlg.title("Learned Objects")
+        dlg.transient(self.root)
+        dlg.geometry("520x400")
+        dlg.resizable(True, True)
+
+        ttk.Label(
+            dlg, text=f"Object memory: {count}/{maximum}",
+            font=("", 11, "bold"),
+        ).pack(pady=(8, 2))
+
+        frame = ttk.Frame(dlg, padding=8)
+        frame.pack(fill=tk.BOTH, expand=True)
+
+        columns = ("name", "description", "sightings", "last_seen")
+        tree = ttk.Treeview(frame, columns=columns, show="headings", height=10)
+        tree.heading("name", text="Name")
+        tree.heading("description", text="Description")
+        tree.heading("sightings", text="Seen")
+        tree.heading("last_seen", text="Last seen")
+        tree.column("name", width=140)
+        tree.column("description", width=200)
+        tree.column("sightings", width=50)
+        tree.column("last_seen", width=100)
+        tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+
+        scroll = ttk.Scrollbar(frame, orient=tk.VERTICAL, command=tree.yview)
+        scroll.pack(side=tk.RIGHT, fill=tk.Y)
+        tree.configure(yscrollcommand=scroll.set)
+
+        def _fmt(ts):
+            try:
+                import datetime
+                return datetime.datetime.fromtimestamp(float(ts)).strftime(
+                    "%b %d %H:%M"
+                )
+            except Exception:
+                return ""
+
+        for obj in objects:
+            tree.insert(
+                "", tk.END,
+                iid=str(obj.get("id")),
+                values=(
+                    obj.get("name", "object"),
+                    obj.get("description", ""),
+                    obj.get("sightings", 1),
+                    _fmt(obj.get("last_seen", 0)),
+                ),
+            )
+
+        btns = ttk.Frame(dlg, padding=8)
+        btns.pack(fill=tk.X)
+
+        def _delete_selected():
+            sel = tree.selection()
+            if not sel:
+                return
+            oid = sel[0]
+            name = tree.item(oid, "values")[0]
+            if not self._ask_yes_no(
+                f"Delete '{name}'?", f"Remove '{name}' from object memory?"
+            ):
+                return
+            try:
+                res = tools.delete_learned_object(object_id=oid)
+            except Exception as exc:
+                logger.error("Delete memory failed: %s", exc)
+                self._set_status(f"Delete error: {exc}")
+                return
+            if res.get("ok"):
+                tree.delete(oid)
+                self._refresh_status_now()
+                self._set_status(res.get("message", "Deleted."))
+            else:
+                self._set_status(res.get("error", "Delete failed."))
+
+        ttk.Button(btns, text="Delete Selected", command=_delete_selected).pack(
+            side=tk.LEFT, padx=4
+        )
+        ttk.Button(btns, text="Close", command=dlg.destroy).pack(side=tk.RIGHT, padx=4)
+
+    def _ask_yes_no(self, title: str, message: str) -> bool:
+        from tkinter import messagebox
+        return bool(messagebox.askyesno(title, message, parent=self.root))
 
     def _on_camera_window_closed(self) -> None:
         """CameraWindow close callback (runs on the Tk main thread)."""
@@ -2178,7 +2424,7 @@ class DeskBuddyGUI:
                 self._publish_detection(window, [], "loading")
                 try:
                     lease = get_model_manager().acquire(
-                        MODEL_DEIMV2, "live camera detection"
+                        MODEL_YOLO26, "live camera detection"
                     )
                 except Exception as exc:
                     lease = None
@@ -2243,6 +2489,8 @@ class DeskBuddyGUI:
                     with self._state_lock:
                         self._last_detections = detections
                         self._last_detection_at = now
+                    # Check for unfamiliar objects the curious AI can ask about.
+                    self._curiosity_check(frame, detections)
                     if previous:
                         delta = max(1e-3, now - previous)
                         instant = 1.0 / delta
@@ -2254,10 +2502,10 @@ class DeskBuddyGUI:
                         self._set_detection_state("error", detector.last_error)
                     else:
                         self._set_detection_state("running", "")
-                    self._publish_detection(
-                        window, detections, "running",
-                        inference_ms=elapsed_ms,
-                    )
+                    # Continuous detection keeps _last_detections fresh for
+                    # on-demand tools, but does NOT draw boxes around every
+                    # object. Boxes are only drawn for an active search target
+                    # (yellow), set via set_target_box from a find request.
 
             self._sleep_while_active(max(0.1, float(self._detection_interval)))
 
@@ -2314,7 +2562,7 @@ class DeskBuddyGUI:
             "ok": state in ("running", "loading"),
             "state": state,
             "error": self._detection_error,
-            "model": MODEL_DISPLAY_NAME,
+            "model": YOLO_DISPLAY_NAME,
             "model_loaded": bool(detector and detector.is_loaded),
             "detections": list(detections),
             "consensus": ", ".join(labels[:6]),
@@ -2340,7 +2588,7 @@ class DeskBuddyGUI:
     def _detection_stats(self) -> dict:
         detector = self._object_detector
         return {
-            "model": MODEL_DISPLAY_NAME,
+            "model": YOLO_DISPLAY_NAME,
             "model_loaded": bool(detector and detector.is_loaded),
             "inference_ms": round(
                 float(detector.last_inference_ms) if detector else 0.0, 1
@@ -2354,20 +2602,134 @@ class DeskBuddyGUI:
     def _detection_stats_line(self) -> str:
         detector = self._object_detector
         if not self._object_detection_enabled:
-            return f"{MODEL_DISPLAY_NAME}: disabled"
+            return f"{YOLO_DISPLAY_NAME}: disabled"
         if self._detection_state == "error":
-            return f"{MODEL_DISPLAY_NAME}: error — {self._detection_error}"
+            return f"{YOLO_DISPLAY_NAME}: error — {self._detection_error}"
         if self._detection_state == "loading":
-            return f"{MODEL_DISPLAY_NAME}: loading model..."
+            return f"{YOLO_DISPLAY_NAME}: loading model..."
         if self._detection_state == "standby":
-            return f"{MODEL_DISPLAY_NAME}: standby (camera closed)"
+            return f"{YOLO_DISPLAY_NAME}: standby (camera closed)"
         inference = float(detector.last_inference_ms) if detector else 0.0
         count = len(self._latest_detections())
+        try:
+            mem_count = get_object_memory().count()
+            mem_suffix = f", memory {mem_count}/20"
+        except Exception:
+            mem_suffix = ""
         return (
-            f"{MODEL_DISPLAY_NAME}: {self._detection_fps:.1f} FPS, "
+            f"{YOLO_DISPLAY_NAME}: {self._detection_fps:.1f} FPS, "
             f"{inference:.0f} ms inference, {count} object"
-            f"{'s' if count != 1 else ''}"
+            f"{'s' if count != 1 else ''}{mem_suffix}"
         )
+
+    # ---------------------------------------------------------------- curiosity
+    def _curiosity_enabled(self) -> bool:
+        return bool(self.curiosity_var.get()) and get_personality().can_speak()
+
+    def _curiosity_check(self, frame, detections: List[dict]) -> None:
+        """When an unfamiliar object is seen and curiosity allows, ask 'What is that?'"""
+        try:
+            if not self._curiosity_enabled():
+                return
+            if not get_personality().ask_about_unknown:
+                return
+            now = time.monotonic()
+            if now - self._last_curiosity_at < 8.0:
+                return  # don't re-ask too often
+            with self._curiosity_lock:
+                if self._curiosity_pending is not None:
+                    return  # already waiting for an answer
+            memory = get_object_memory()
+            known = set(memory.names())
+            for det in detections:
+                label = str(det.get("label") or "").strip().lower()
+                if not label or label in ("object", "person"):
+                    continue
+                if label in known:
+                    continue
+                box = det.get("box")
+                if not box:
+                    continue
+                crop = crop_detection(frame, box)
+                if crop is None:
+                    continue
+                # Confirm it's truly unfamiliar via the memory embedding.
+                match, _score = memory.recognize(crop)
+                if match is not None:
+                    continue
+                with self._curiosity_lock:
+                    if self._curiosity_pending is not None:
+                        return
+                    self._curiosity_pending = {
+                        "label": label,
+                        "box": [float(v) for v in box],
+                        "crop": crop.copy(),
+                        "at": now,
+                    }
+                self._last_curiosity_at = now
+                self._ask_about_unfamiliar(label)
+                return
+        except Exception as exc:
+            logger.debug("Curiosity check failed: %s", exc)
+
+    def _ask_about_unfamiliar(self, label: str) -> None:
+        """Speak 'What is that?' once and record the remark for cooldown."""
+        get_personality().record_remark()
+        phrase = f"What is that {label}?"
+        buddy = self.buddy
+        tts = getattr(buddy, "tts", None) if buddy is not None else None
+        if tts is not None:
+            threading.Thread(
+                target=self._speak_phrase, args=(tts, phrase),
+                name="gui-curiosity-tts", daemon=True,
+            ).start()
+        self._ui_call(self._append, f"Desk Buddy: {phrase}\n", "buddy")
+        self._ui_call(self._set_status, f"Curious: what is that {label}?")
+
+    @staticmethod
+    def _speak_phrase(tts, phrase: str) -> None:
+        try:
+            tts.speak(phrase)
+        except Exception as exc:  # never crash the curiosity path
+            logger.debug("Curiosity TTS failed: %s", exc)
+
+    def _handle_curiosity_response(self, text: str) -> Optional[str]:
+        """If the user is naming a pending unfamiliar object, save it to memory.
+
+        Returns a spoken/displayed response string when handled, else ``None``.
+        Only the object's name is saved ("That's a battery" -> "battery").
+        """
+        with self._curiosity_lock:
+            pending = self._curiosity_pending
+        if pending is None:
+            return None
+        name = extract_object_name(text)
+        if not name:
+            return None
+        with self._curiosity_lock:
+            crop = self._curiosity_pending.get("crop") if self._curiosity_pending else None
+            self._curiosity_pending = None
+        if crop is None:
+            return None
+        tools = self._camera_tools()
+        if tools is None:
+            return "I couldn't save that — camera tools are unavailable."
+        try:
+            result = tools.execute(
+                "learn_object",
+                {
+                    "name": name,
+                    "description": f"Learned via curiosity: {pending.get('label')}",
+                },
+            )
+        except Exception as exc:
+            logger.error("Curiosity learn failed: %s", exc)
+            return f"I couldn't remember '{name}': {exc}"
+        if not result.get("ok"):
+            return result.get("error", f"Could not remember '{name}'.")
+        self._ui_call(self._set_status, f"Remembered {name}")
+        self._refresh_status_now()
+        return f"Got it — that's a {name}. I'll remember it."
 
     def _run_detection(self, frame, threshold: Optional[float] = None):
         """Run one detection pass for the camera tools (GUI thread-safe)."""

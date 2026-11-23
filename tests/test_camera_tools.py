@@ -4,10 +4,31 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
+import threading
+import time
 
 from desk_buddy.tools import camera_tools
 from desk_buddy.tools.camera_tools import CameraToolExecutor
 from desk_buddy.utils.config import config
+from desk_buddy.vision.object_memory import MEMORY_FILE, get_object_memory
+
+
+def _reset_memory() -> None:
+    """Clear the shared object-memory singleton and its on-disk state."""
+    store = get_object_memory()
+    with store._lock:
+        store._objects.clear()
+        store._pending.clear()
+        store._loaded = False
+    if MEMORY_FILE.is_file():
+        MEMORY_FILE.unlink()
+    crop_dir = MEMORY_FILE.parent / "crops"
+    if crop_dir.is_dir():
+        for f in crop_dir.glob("*.jpg"):
+            try:
+                f.unlink()
+            except Exception:
+                pass
 
 
 class FakeLease:
@@ -125,14 +146,22 @@ def test_five_camera_tools_are_exposed_to_every_provider():
     executor = CameraToolExecutor(FakeHost())
     definitions = {item["function"]["name"]: item for item in executor.tool_definitions()}
 
-    assert set(definitions) == {
+    expected = {
         "get_camera_snapshot",
         "find_objects_in_camera",
+        "learn_object",
         "examine_camera_image",
         "get_camera_status",
         "open_camera",
         "close_camera",
+        "cancel_operation",
+        "begin_learn_object",
+        "confirm_learn_object",
+        "cancel_learn_object",
+        "delete_learned_object",
+        "list_learned_objects",
     }
+    assert set(definitions) == expected
     for definition in definitions.values():
         assert definition["type"] == "function"
         assert definition["function"]["parameters"]["type"] == "object"
@@ -429,3 +458,94 @@ def test_examine_image_needs_a_question():
     result = executor.execute("examine_camera_image", {})
     assert result["ok"] is False
     assert result["error"] == "No question was specified."
+
+
+def test_cancel_operation_idle(fake_manager):
+    executor = CameraToolExecutor(FakeHost())
+    result = executor.execute("cancel_operation", {})
+    assert result["ok"] is True
+    assert result["cancelled"] is False
+    assert "Nothing was in progress" in result["message"]
+
+
+def test_cancel_stops_an_active_find(fake_manager):
+    frame = np.zeros((480, 640, 3), dtype=np.uint8)
+    executor = _executor(FakeHost(frame), [_phone_detection()])
+    holder = {}
+
+    def run():
+        holder["res"] = executor.execute(
+            "find_objects_in_camera",
+            {"object": "my phone", "track": True, "attempts": 1},
+        )
+
+    t = threading.Thread(target=run)
+    t.start()
+    time.sleep(0.7)  # let it enter the tracking loop
+    cancel = executor.execute("cancel_operation", {})
+    t.join(timeout=8)
+    assert cancel["ok"] is True
+    assert cancel["cancelled"] is True
+    res = holder.get("res", {})
+    assert res.get("cancelled") is True
+
+
+def test_learn_list_delete_object_memory(fake_manager):
+    _reset_memory()
+    try:
+        host = FakeHost(frame=np.zeros((48, 64, 3), dtype=np.uint8))
+        executor = CameraToolExecutor(host)
+        executor._detector = FakeDetector([])
+
+        # Stage then confirm a learned object.
+        res = executor.execute(
+            "begin_learn_object", {"name": "battery", "description": "a small battery"}
+        )
+        assert res["ok"] is True
+        assert res["name"] == "battery"
+        token = res["token"]
+
+        saved = executor.execute("confirm_learn_object", {"token": token})
+        assert saved["ok"] is True
+        assert saved["name"] == "battery"
+        assert saved["count"] == 1
+        assert saved["max"] == 20
+
+        listed = executor.execute("list_learned_objects", {})
+        assert listed["ok"] is True
+        assert listed["count"] == 1
+        assert listed["max"] == 20
+        assert listed["objects"][0]["name"] == "battery"
+        oid = listed["objects"][0]["id"]
+
+        deleted = executor.execute("delete_learned_object", {"object_id": oid})
+        assert deleted["ok"] is True
+        assert deleted["count"] == 0
+
+        listed2 = executor.execute("list_learned_objects", {})
+        assert listed2["count"] == 0
+    finally:
+        _reset_memory()
+
+
+def test_cancel_learn_object_discards_staged(fake_manager):
+    _reset_memory()
+    try:
+        host = FakeHost(frame=np.zeros((48, 64, 3), dtype=np.uint8))
+        executor = CameraToolExecutor(host)
+        executor._detector = FakeDetector([])
+
+        res = executor.execute(
+            "begin_learn_object", {"name": "charger", "description": "phone charger"}
+        )
+        assert res["ok"] is True
+        token = res["token"]
+
+        canc = executor.execute("cancel_learn_object", {"token": token})
+        assert canc["ok"] is True
+        assert canc["cancelled"] is True
+
+        listed = executor.execute("list_learned_objects", {})
+        assert listed["count"] == 0
+    finally:
+        _reset_memory()

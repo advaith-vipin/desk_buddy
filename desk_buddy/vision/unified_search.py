@@ -32,13 +32,13 @@ from desk_buddy.vision.grounding_dino import (
     queries_for,
 )
 from desk_buddy.vision.object_detector import (
-    get_object_detector,
     map_label,
     resolve_requested_label,
     supported_labels,
 )
+from desk_buddy.vision.yolo_detector import get_yolo_detector, YOLO_DISPLAY_NAME
 
-PRIMARY_NAME = "DEIMv2 DINOv3-X"
+PRIMARY_NAME = YOLO_DISPLAY_NAME
 GROUNDING_NAME = "Grounding DINO"
 
 # Boxes from two models are treated as the same object when they overlap this
@@ -149,7 +149,7 @@ class UnifiedObjectSearch:
         primary: Any = None,
         grounding: Any = None,
     ):
-        self.primary = primary or get_object_detector()
+        self.primary = primary or get_yolo_detector()
         self.grounding = grounding or get_grounding_dino_detector()
 
     # ---------------------------------------------------------------- search

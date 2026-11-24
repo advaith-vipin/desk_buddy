@@ -10,7 +10,7 @@ import pytest
 from desk_buddy.models.manager import (
     ModelLoadError,
     ModelManager,
-    MODEL_DEIMV2,
+    MODEL_YOLO26,
     get_model_manager,
 )
 
@@ -123,7 +123,7 @@ def test_unload_respects_active_lease_unless_forced():
 def test_manager_registers_core_models():
     manager = get_model_manager()
     names = {item["name"] for item in manager.status()}
-    assert MODEL_DEIMV2 in names
+    assert MODEL_YOLO26 in names
     assert "face_recognition" in names
     assert "llm" in names
 
@@ -260,8 +260,3 @@ def test_acquire_records_memory_and_status_includes_memory_mb():
         lease.release()
 
 
-def test_deimv2_core_model_is_x_description():
-    manager = get_model_manager()
-    items = {item["name"]: item for item in manager.status()}
-    assert MODEL_DEIMV2 in items
-    assert "DEIMv2 DINOv3-X" in items[MODEL_DEIMV2]["description"]

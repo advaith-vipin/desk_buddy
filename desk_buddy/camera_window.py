@@ -26,7 +26,7 @@ from tkinter import ttk
 
 from desk_buddy.camera_service import camera_service
 from desk_buddy.utils.logging import logger
-from desk_buddy.vision.object_detector import MODEL_DISPLAY_NAME
+from desk_buddy.vision.yolo_detector import YOLO_DISPLAY_NAME
 
 
 class CameraWindow(tk.Toplevel):
@@ -107,7 +107,7 @@ class CameraWindow(tk.Toplevel):
         self.result_label.pack(fill=tk.X, pady=(0, 6))
 
         self.stats_var = tk.StringVar(
-            value=f"{MODEL_DISPLAY_NAME}: starting..."
+            value=f"{YOLO_DISPLAY_NAME}: starting..."
         )
         self.stats_label = ttk.Label(
             main, textvariable=self.stats_var, foreground="#555555",
@@ -135,10 +135,10 @@ class CameraWindow(tk.Toplevel):
         if not enabled:
             with self._detection_lock:
                 self._detections = []
-            self.stats_var.set(f"{MODEL_DISPLAY_NAME}: disabled")
+            self.stats_var.set(f"{YOLO_DISPLAY_NAME}: disabled")
             self.result_var.set("Camera live — object detection off")
         else:
-            self.stats_var.set(f"{MODEL_DISPLAY_NAME}: starting...")
+            self.stats_var.set(f"{YOLO_DISPLAY_NAME}: starting...")
         callback = self.on_detection_toggle
         if callback is not None:
             try:
@@ -452,7 +452,7 @@ class CameraWindow(tk.Toplevel):
 
         def _apply():
             try:
-                model = str(result.get("model") or MODEL_DISPLAY_NAME)
+                model = str(result.get("model") or YOLO_DISPLAY_NAME)
                 if state == "loading":
                     self.stats_var.set(f"{model}: loading model...")
                     self.result_var.set("Camera live — loading detector...")

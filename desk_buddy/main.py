@@ -1381,7 +1381,7 @@ class DeskBuddy:
             pass
 
         # Release every shared model.  Closing the camera first prevents a
-        # detection thread from re-acquiring DEIMv2 during shutdown.
+        # detection thread from re-acquiring YOLO26n during shutdown.
         try:
             if self.camera_tools is not None:
                 self.camera_tools.execute("close_camera", {})

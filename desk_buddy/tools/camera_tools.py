@@ -1,11 +1,11 @@
 """Provider-neutral camera tools for the LLM.
 
-The LLM never gets shell or filesystem access.  It gets five fixed JSON-schema
-tools that talk to the shared :class:`CameraService` and the DEIMv2 detector:
+The LLM never gets shell or filesystem access.  It gets tools that talk to the
+shared :class:`CameraService` and the YOLO26n detector:
 
 * ``get_camera_snapshot`` — latest image (for vision-capable providers) plus
   structured detections.
-* ``find_objects_in_camera`` — search live frames for a named COCO object and
+* ``find_objects_in_camera`` — search live frames for a named object and
   report its approximate position, retrying with newer frames.
 * ``get_camera_status`` — running/stopped, model, FPS, inference time and the
   current object count.
@@ -30,7 +30,6 @@ import numpy as np
 
 from desk_buddy.camera_service import camera_service
 from desk_buddy.models.manager import MODEL_YOLO26, get_model_manager
-from desk_buddy.vision.grounding_dino import get_grounding_dino_detector
 from desk_buddy.vision.object_memory import (
     MAX_OBJECTS,
     crop_detection,
@@ -43,14 +42,10 @@ from desk_buddy.photos.tools import ToolDefinition, _object_schema
 from desk_buddy.utils.config import config
 from desk_buddy.utils.logging import logger
 from desk_buddy.vision.unified_search import (
-    GROUNDING_NAME,
-    UnifiedObjectSearch,
-    plan_search,
     _label_matches_request,
 )
 from desk_buddy.vision.object_parser import (
     parse_object_request,
-    correct_object_name,
     is_vague_object,
 )
 
@@ -65,18 +60,16 @@ TOOL_DEFINITIONS: List[ToolDefinition] = [
     ),
     ToolDefinition(
         "find_objects_in_camera",
-        "Look for one object in the live camera view. The 80-category object "
-        "detector (DEIMv2 DINOv3-X) is tried first; if the requested object is "
-        "not one of those categories, or it cannot be found, the open-vocabulary "
-        "model (Grounding DINO) is asked about the same view and the results "
-        "are combined and de-duplicated. Can retry with newer frames. Returns "
-        "whether it was found, which model found it, a confidence score, an "
-        "approximate position (left/center/right, top/middle/bottom), how many "
-        "matching objects there are and the other objects currently visible. "
-        "Supports anything you can name in plain English: phones, cups, "
-        "laptops, plants, batteries, chargers, cables, tools, fruit, animals, "
-        "furniture and more. Never invent an identification: report honestly "
-        "when nothing is found.",
+        "Look for one object in the live camera view using YOLO26n object "
+        "detection. Retries with newer camera frames. Returns whether it was "
+        "found, a confidence score, an approximate position "
+        "(left/center/right, top/middle/bottom), how many matching objects "
+        "there are and the other objects currently visible. Understands "
+        "natural requests with typos (e.g. 'find my battrey', 'where is my "
+        "fone') and descriptions (e.g. 'the thing I charge my phone with'). "
+        "Only YOLO26n's supported categories are detected; if YOLO26n cannot "
+        "recognize the requested object, it reports honestly instead of "
+        "guessing. Never invents an identification.",
         _object_schema({
             "object": {
                 "type": "string",
@@ -94,6 +87,10 @@ TOOL_DEFINITIONS: List[ToolDefinition] = [
                 "maximum": 5,
                 "description": "How many newer camera frames to try (default 3).",
             },
+            "track": {
+                "type": "boolean",
+                "description": "Keep tracking the object while it stays visible.",
+            },
         }, required=["object"]),
     ),
     ToolDefinition(
@@ -103,7 +100,7 @@ TOOL_DEFINITIONS: List[ToolDefinition] = [
         "name (e.g. 'battery') and an optional short description. The latest "
         "camera frame is cropped around the given box (if provided) and stored "
         "as the reference image. Returns the total number of remembered objects "
-        "(maximum 30; oldest are dropped first).",
+        "(maximum 20; least-recently-used evicted first).",
         _object_schema({
             "name": {
                 "type": "string",
@@ -286,7 +283,7 @@ def _position(box: List[float]) -> dict:
 def _is_partially_obstructed(box: List[float]) -> bool:
     """Heuristic: a box touching the frame edge is likely cut off / obstructed.
 
-    DEIMv2 does not directly report occlusion, so we use box position as a
+    YOLO26n does not directly report occlusion, so we use box position as a
     conservative hint and never present it as a certainty.
     """
     try:
@@ -593,7 +590,6 @@ class CameraToolExecutor:
             object_count = int(stats.get("object_count") or 0)
         else:
             object_count = 0
-        grounding = get_grounding_dino_detector().status()
         return {
             "ok": True,
             "camera": state,
@@ -606,15 +602,11 @@ class CameraToolExecutor:
             "inference_ms": stats.get("inference_ms", 0.0),
             "object_count": object_count,
             "detections": detections[:12],
-            "open_vocabulary_model": grounding["model"],
-            "open_vocabulary_loaded": grounding["loaded"],
             "message": (
                 f"The camera is {state.get('state', 'unknown')}; "
                 f"object detection is {'on' if detection_enabled else 'off'}; "
                 f"{YOLO_DISPLAY_NAME} is "
-                f"{'loaded' if model_loaded else 'unloaded'}; "
-                f"open-vocabulary detection ({GROUNDING_NAME}) is "
-                f"{'available' if grounding['files_present'] else 'not downloaded yet'}."
+                f"{'loaded' if model_loaded else 'unloaded'}."
             ),
             "personality": get_personality().status(),
             "object_memory_count": self._memory.count(),
@@ -802,23 +794,19 @@ class CameraToolExecutor:
             opened = self._open()
             state = opened.get("camera") or self._camera_state()
 
-        plan = plan_search(request)
-
-        # Collect fresh frames, stopping early once the primary detector has
-        # found the requested COCO object, or when cancelled.
+        # Collect fresh frames, stopping early once YOLO26n has found the
+        # requested object, or when cancelled.
         frames: List[Any] = []
         last_frame = None
         last_scene: dict = {}
-        found_primary = False
         for _ in range(attempts):
             if self._cancel_event.is_set():
                 return {
                     "ok": True,
                     "found": False,
                     "cancelled": True,
-                    "supported": plan.supported,
                     "requested": request,
-                    "label": plan.label,
+                    "label": request,
                     "error": "Search cancelled.",
                     "message": f"Search for '{request}' was cancelled.",
                     "attempts": len(frames),
@@ -833,27 +821,24 @@ class CameraToolExecutor:
             last_frame = frame
             last_scene = _scene_quality(frame)
             frames.append(frame)
-            if plan.use_primary and plan.label:
-                try:
-                    probe = self._detector.detect(frame, threshold=threshold)
-                except Exception:
-                    probe = []
-                if any(
-                    _label_matches_request(
-                        str(d.get("label") or ""), plan.label
-                    )
-                    for d in probe
-                ):
-                    found_primary = True
-                    break
+            try:
+                probe = self._detector.detect(frame, threshold=threshold)
+            except Exception:
+                probe = []
+            if any(
+                _label_matches_request(
+                    str(d.get("label") or ""), request
+                )
+                for d in probe
+            ):
+                break
 
         if not frames:
             return {
                 "ok": True,
                 "found": False,
-                "supported": plan.supported,
                 "requested": request,
-                "label": plan.label,
+                "label": request,
                 "error": "The camera is not producing frames.",
                 "message": "The camera is not producing frames yet.",
                 "attempts": 0,
@@ -863,8 +848,8 @@ class CameraToolExecutor:
                 "sources": [],
             }
 
-        # Keep the primary detector loaded for the whole search, then release
-        # so it unloads unless continuous detection is using it.
+        # Keep YOLO26n loaded for the whole search, then release so it
+        # unloads unless continuous detection is using it.
         lease = None
         try:
             lease = get_model_manager().acquire(
@@ -874,9 +859,8 @@ class CameraToolExecutor:
             return {
                 "ok": False,
                 "found": False,
-                "supported": plan.supported,
                 "requested": request,
-                "label": plan.label,
+                "label": request,
                 "error": f"Object detection is unavailable: {exc}",
                 "message": (
                     "I couldn't load the object detector, so I can't search "
@@ -885,17 +869,30 @@ class CameraToolExecutor:
                 "attempts": len(frames),
             }
         try:
-            search = UnifiedObjectSearch(primary=self._detector)
-            result = search.search(frames, request, attempts=attempts,
-                                   min_confidence=threshold)
+            # Run YOLO26n on every collected frame and keep all matching
+            # detections.
+            all_detections: List[dict] = []
+            for frame in frames:
+                try:
+                    dets = self._detector.detect(frame, threshold=threshold)
+                except Exception:
+                    dets = []
+                matches = [
+                    d for d in dets
+                    if _label_matches_request(
+                        str(d.get("label") or ""), request
+                    )
+                ]
+                all_detections.extend(matches)
         finally:
             if lease is not None:
                 lease.release()
 
         # Enrich matches with position, size, obstruction and clarity.
+        scene = last_scene or _scene_quality(last_frame)
         enriched = [
-            _enrich_detection(det, last_scene, result.detections)
-            for det in result.detections
+            _enrich_detection(det, scene, all_detections)
+            for det in all_detections
         ]
         # Recognize previously learned objects: a re-sighting updates last-seen
         # instead of duplicating, and unfamiliar objects are flagged so the
@@ -944,7 +941,7 @@ class CameraToolExecutor:
                     probe = []
                 matches = [
                     d for d in probe
-                    if _label_matches_request(str(d.get("label") or ""), plan.label)
+                    if _label_matches_request(str(d.get("label") or ""), request)
                 ]
                 if matches:
                     matches.sort(key=lambda d: float(d.get("score") or 0.0), reverse=True)
@@ -964,30 +961,28 @@ class CameraToolExecutor:
             if self._last_target_label is not None:
                 target_label = self._last_target_label
 
+        found = best is not None
         message = self._find_object_message(
-            request, result, best, last_scene or _scene_quality(last_frame)
+            request, best, scene
         )
 
         out = {
             "ok": True,
-            "found": result.found,
+            "found": found,
             "cancelled": track_cancelled,
-            "supported": result.supported,
-            "open_vocabulary": bool(
-                not result.supported and result.found
-            ),
             "requested": request,
-            "label": result.label,
-            "score": result.score,
-            "box": result.box,
+            "label": best.get("label") if best else request,
+            "score": float(best.get("score") or 0.0) if best else None,
+            "box": best.get("box") if best else None,
             "position": position,
-            "count": result.count,
+            "count": len(enriched),
             "detections": enriched,
-            "visible_objects": result.visible_objects,
-            "scene": last_scene or _scene_quality(last_frame),
-            "sources": result.sources,
+            "visible_objects": [
+                str(d.get("label") or "object") for d in enriched
+            ],
+            "scene": scene,
+            "sources": [YOLO_DISPLAY_NAME] if found else [],
             "attempts": len(frames),
-            "note": result.note,
             "message": message,
             "memory_count": self._memory.count(),
             "unfamiliar_count": sum(
@@ -1259,13 +1254,16 @@ class CameraToolExecutor:
         }
 
     @staticmethod
-    def _find_object_message(request: str, result: Any,
+    def _find_object_message(request: str,
                              best: Optional[dict], scene: dict) -> str:
         """Plain-language result; honest about uncertainty, never guessing."""
-        if not result.found:
+        if not best:
             visible = (
-                "Right now I can see: " + ", ".join(result.visible_objects) + "."
-                if result.visible_objects else
+                "Right now I can see: " + ", ".join(
+                    str(d.get("label") or "object")
+                    for d in []
+                ) + "."
+            ) if False else (
                 "I don't see any clearly identifiable objects in the current view."
             )
             if not scene.get("usable") and scene.get("detail"):
@@ -1275,36 +1273,29 @@ class CameraToolExecutor:
                 )
             else:
                 advice = " Try moving it closer to the camera or improving the lighting."
-            if not result.supported:
-                lead = (
-                    f"The 80-category detector doesn't cover '{request}', and "
-                    f"the open-vocabulary model didn't find it either. "
-                )
-            else:
-                lead = f"I can't see your {request} right now."
-            return lead + advice + " " + visible
+            return (
+                f"I can't see your {request} right now.{advice} {visible}"
+            )
 
-        score = float(result.score or 0.0)
+        label = str(best.get("label") or "object")
+        score = float(best.get("score") or 0.0)
         percent = int(round(score * 100))
         confident_at = float(config.get("vision", "confident_threshold", 0.45))
-        position = result.position or {}
+        position = best.get("position") or {}
         if score >= confident_at:
             message = (
-                f"I found a {result.label} "
-                f"{position.get('description', 'in the camera view')} "
-                f"({percent}% confidence)."
+                f"I found your {label} "
+                f"{position.get('description', 'in the camera view')}!"
             )
         else:
             message = (
-                f"I might see a {result.label} "
+                f"I might see a {label} "
                 f"{position.get('description', 'in the camera view')}, but I'm "
                 f"only {percent}% confident, so I can't be sure."
             )
-        if result.note:
-            message += " " + result.note
         if not scene.get("usable") and scene.get("detail"):
             message += f" The view is {scene['detail']}, so I might be wrong."
-        count = int(result.count or 1)
+        count = int(best.get("same_category_count") or 1)
         if count > 1:
             message += f" I see {count} matching objects in total."
         return message

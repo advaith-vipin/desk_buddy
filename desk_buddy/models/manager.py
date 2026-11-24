@@ -3,7 +3,7 @@
 The manager exists so the Pi never holds a model that no feature is using.
 A feature requests a model and receives a :class:`ModelLease`::
 
-    with get_model_manager().lease(MODEL_DEIMV2, "camera detection") as lease:
+    with get_model_manager().lease(MODEL_YOLO26, "camera detection") as lease:
         value = lease.value
 
 The first lease loads the model; further leases reuse it.  When the last lease
@@ -26,9 +26,7 @@ from typing import Any, Callable, Dict, List, Optional
 from desk_buddy.utils.config import config
 from desk_buddy.utils.logging import logger
 
-MODEL_DEIMV2 = "deimv2"
 MODEL_YOLO26 = "yolo26n"
-MODEL_GROUNDING_DINO = "grounding_dino"
 MODEL_FACE = "face_recognition"
 MODEL_LLM = "llm"
 
@@ -557,30 +555,6 @@ _MANAGER: Optional[ModelManager] = None
 _MANAGER_LOCK = threading.Lock()
 
 
-def _load_deimv2():
-    from desk_buddy.vision.object_detector import load_deimv2_model
-
-    return load_deimv2_model()
-
-
-def _unload_deimv2(value) -> None:
-    from desk_buddy.vision.object_detector import unload_deimv2_model
-
-    unload_deimv2_model(value)
-
-
-def _load_grounding_dino():
-    from desk_buddy.vision.grounding_dino import load_grounding_dino_model
-
-    return load_grounding_dino_model()
-
-
-def _unload_grounding_dino(value) -> None:
-    from desk_buddy.vision.grounding_dino import unload_grounding_dino_model
-
-    unload_grounding_dino_model(value)
-
-
 def _load_yolo26():
     from desk_buddy.vision.yolo_detector import load_yolo_model
 
@@ -631,25 +605,11 @@ def _unload_llm(value) -> None:
 def _build_manager() -> ModelManager:
     manager = ModelManager()
     manager.register(
-        MODEL_DEIMV2,
-        _load_deimv2,
-        _unload_deimv2,
-        "DEIMv2 DINOv3-X object detection (COCO)",
-        retry_cooldown_sec=30.0,
-    )
-    manager.register(
         MODEL_YOLO26,
         _load_yolo26,
         _unload_yolo26,
-        "YOLO26n object detection (COCO, primary)",
+        "YOLO26n object detection (COCO)",
         retry_cooldown_sec=30.0,
-    )
-    manager.register(
-        MODEL_GROUNDING_DINO,
-        _load_grounding_dino,
-        _unload_grounding_dino,
-        "Grounding DINO open-vocabulary detection (on demand)",
-        retry_cooldown_sec=60.0,
     )
     manager.register(
         MODEL_FACE,

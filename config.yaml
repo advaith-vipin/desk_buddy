@@ -110,7 +110,7 @@ logging:
 #
 # Primary object detector is YOLO26n (Ultralytics nano, COCO), loaded on demand
 # by the shared model manager; it is never preloaded at startup and never runs
-# unless a feature needs it. DEIMv2-X remains available but is no longer primary.
+# unless a feature needs it. YOLO26n is the only object detection model used.
 vision:
   enabled: true
   camera_index: 0
@@ -121,21 +121,6 @@ vision:
   yolo26n_model_name: "yolo26n.pt"
   yolo26n_model_path: "./models/yolo26n"
   yolo_score_threshold: 0.35
-  # DEIMv2-X (DINOv3, COCO, 640px) is kept available (not primary).
-  deimv2_model_repo: "alessioarcara/deimv2-deimv2_dinov3_x_coco"
-  deimv2_model_path: "./models/deimv2_x"
-  deimv2_required_files:
-    - "config.json"
-    - "preprocessor_config.json"
-    - "model.safetensors"
-  # Before downloading, the manager verifies the Hugging Face repository
-  # actually contains the X checkpoint with all required files. If it does
-  # not, loading fails with a clear message — S/M/L are never silently
-  # substituted. Set deimv2_model_path to a local folder to use an existing
-  # copy offline.
-  # 0.25 works for the low-confidence, small COCO model. Raise it for fewer,
-  # more certain detections; lower it to see more candidates.
-  score_threshold: 0.25
   # At or above this score the assistant says "I found ..."; below it, it
   # reports the result as uncertain instead of making a confident claim.
   confident_threshold: 0.45
@@ -157,19 +142,6 @@ vision:
   # RAM guard: when free system RAM falls below this (MB), the model manager
   # unloads idle models before attempting to load another one. 0 disables.
   ram_low_watermark_mb: 500
-
-  # Open-vocabulary object detection (Grounding DINO). Used for objects the
-  # primary detector cannot name (batteries, chargers, cables, tools, plants,
-  # ... anything you can describe in words). Loaded only when a search needs
-  # it, never at startup, and unloaded when idle through the shared model
-  # manager; DEIMv2 and Grounding DINO can share RAM when the Pi has enough,
-  # otherwise the RAM guard unloads the idle one first.
-  grounding_dino_enabled: true
-  grounding_dino_model_repo: "IDEA-Research/grounding-dino-tiny"
-  grounding_dino_model_path: "./models/grounding_dino"
-  grounding_dino_box_threshold: 0.30
-  grounding_dino_text_threshold: 0.25
-  grounding_dino_max_results: 8
 
   # Vision-language model via Ollama for examining images: colours, counts,
   # scenes and attributes ("what objects are on my desk?", "find something

@@ -120,20 +120,20 @@ vision:
   # YOLO26n model, downloaded once into yolo26n_model_path on first use.
   yolo26n_model_name: "yolo26n.pt"
   yolo26n_model_path: "./models/yolo26n"
-  yolo_score_threshold: 0.35
+  yolo_score_threshold: 0.25
   # At or above this score the assistant says "I found ..."; below it, it
   # reports the result as uncertain instead of making a confident claim.
-  confident_threshold: 0.45
-  max_results: 8
+  confident_threshold: 0.35
+  max_results: 15
   # Ignore tiny/blurred boxes that would otherwise produce false positives.
-  min_box_area: 0.003
-  min_box_side: 0.03
+  min_box_area: 0.002
+  min_box_side: 0.02
   # Scene-quality gate: report honestly instead of guessing in poor light.
-  min_scene_brightness: 35
-  min_scene_sharpness: 20
+  min_scene_brightness: 25
+  min_scene_sharpness: 15
   num_threads: 2
   detection_enabled: true
-  detection_interval_sec: 0.5
+  detection_interval_sec: 0.3
   # "Can you find my phone?" searches this many newer frames.
   search_attempts: 3
   search_retry_sec: 0.6
@@ -165,7 +165,7 @@ object_memory:
 personality:
   enabled: true
   proactive: true            # start conversations about interesting sightings
-  ask_about_unknown: true    # ask "what is this object?" for unfamiliar things
+  ask_about_unknown: false   # ask "what is this object?" for unfamiliar things
   cooldown_sec: 45           # minimum seconds between proactive remarks
   silence: false             # silence all independent conversation
   max_remark_len: 60

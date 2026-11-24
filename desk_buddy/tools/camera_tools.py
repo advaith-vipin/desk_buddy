@@ -226,6 +226,26 @@ TOOL_DEFINITIONS: List[ToolDefinition] = [
         "last-seen times and sighting counts. Returns the count (e.g. 12/20).",
         _object_schema({}),
     ),
+    ToolDefinition(
+        "watch_objects_in_camera",
+        "Keep watching the live camera view for a specific object and speak up "
+        "when it appears. Runs continuously in the background until cancelled "
+        "with cancel_operation. Returns immediately after starting the watch. "
+        "Use this when you want Desk Buddy to alert you as soon as an object "
+        "comes into view.",
+        _object_schema({
+            "object": {
+                "type": "string",
+                "description": "The object to watch for, e.g. phone, battery, plant, charger.",
+            },
+            "min_confidence": {
+                "type": "number",
+                "minimum": 0.05,
+                "maximum": 0.99,
+                "description": "Optional minimum detection confidence (default from settings).",
+            },
+        }, required=["object"]),
+    ),
 ]
 
 _TOOL_BY_NAME = {definition.name: definition for definition in TOOL_DEFINITIONS}
@@ -495,6 +515,15 @@ class CameraToolExecutor:
         self._target_lock = threading.Lock()
         # Conversation context: last object target for pronoun resolution.
         self._last_object_target: Optional[str] = None
+        # Watch mode: continuous monitoring for an object to appear.
+        self._watch_active: bool = False
+        self._watch_thread: Optional[threading.Thread] = None
+        self._watch_cancel_event = threading.Event()
+        self._watch_target: Optional[str] = None
+        self._watch_found_box: Optional[List[float]] = None
+        self._watch_found_label: Optional[str] = None
+        self._watch_found_event = threading.Event()
+        self._watch_spoken: bool = False
 
     def set_host(self, host) -> None:
         if host is not None:
@@ -542,6 +571,8 @@ class CameraToolExecutor:
                 return self._delete_learned_object(args or {})
             if name == "list_learned_objects":
                 return self._list_learned_objects()
+            if name == "watch_objects_in_camera":
+                return self._watch_object(args or {})
             return {"ok": False, "error": f"Unknown camera tool '{name}'."}
         except Exception as exc:
             logger.error("Camera tool %s failed: %s", name, exc)
@@ -610,6 +641,7 @@ class CameraToolExecutor:
             ),
             "personality": get_personality().status(),
             "object_memory_count": self._memory.count(),
+            "watch_state": self.get_watch_state(),
         }
 
     # ------------------------------------------------------------ open/close
@@ -710,12 +742,7 @@ class CameraToolExecutor:
             "model": YOLO_DISPLAY_NAME,
             "inference_ms": round(inference_ms, 1),
             "scene": scene,
-            "message": (
-                "Here is the latest camera image. I can see: "
-                + (", ".join(labels) if labels else "no clearly identifiable objects")
-                + "."
-                + caveat
-            ),
+            "message": ", ".join(labels) if labels else "No objects detected",
         }
 
     # ------------------------------------------------------------ find object
@@ -985,9 +1012,6 @@ class CameraToolExecutor:
             "attempts": len(frames),
             "message": message,
             "memory_count": self._memory.count(),
-            "unfamiliar_count": sum(
-                1 for det in enriched if det.get("familiar") is False
-            ),
             "familiar_objects": [
                 det["label"] for det in enriched if det.get("familiar")
             ],
@@ -1077,15 +1101,24 @@ class CameraToolExecutor:
     # ---------------------------------------------------------------- cancel
     def _cancel_operation(self) -> dict:
         """Cancel the current in-progress camera operation."""
-        was_active = bool(self._active_operation)
+        was_active = bool(self._active_operation) or self._watch_active
         self._cancel_event.set()
+        self._watch_cancel_event.set()
         self.clear_target()
+        self._watch_found_event.clear()
+        self._watch_spoken = False
+        self._watch_found_box = None
+        self._watch_found_label = None
+        self._watch_active = False
         # Give the operation a moment to observe the cancel and stop.
         deadline = time.monotonic() + 1.0
-        while time.monotonic() < deadline and self._active_operation is not None:
+        while time.monotonic() < deadline and (
+            self._active_operation is not None or self._watch_thread is not None
+        ):
             time.sleep(0.05)
         self._active_operation = None
         self._cancel_event.clear()
+        self._watch_cancel_event.clear()
         return {
             "ok": True,
             "cancelled": was_active,
@@ -1094,6 +1127,165 @@ class CameraToolExecutor:
                 "Nothing was in progress."
             ),
         }
+
+    # ---------------------------------------------------------------- watch
+    def _watch_object(self, args: Dict[str, Any]) -> dict:
+        """Start continuously watching for an object to appear in the camera."""
+        request = str(args.get("object") or "").strip()
+        if not request:
+            return {"ok": False, "error": "No object was specified."}
+
+        # Parse the natural language request into a clear target.
+        context = {"last_object": self._last_object_target or ""}
+        target = parse_object_request(request, context)
+        if not target:
+            return {
+                "ok": False,
+                "error": "I wasn't sure which object you meant. "
+                         "Try naming it, e.g. 'watch for my battery'.",
+            }
+
+        # Only one operation at a time.
+        if self._active_operation or self._watch_active:
+            return {
+                "ok": False,
+                "error": (
+                    f"A {self._active_operation or 'watch'} is already in "
+                    "progress. Cancel it first, or use cancel_operation."
+                ),
+            }
+
+        threshold = None
+        if args.get("min_confidence") is not None:
+            try:
+                threshold = max(0.05, min(0.99, float(args["min_confidence"])))
+            except (TypeError, ValueError):
+                threshold = None
+
+        state = self._camera_state()
+        if not state.get("running"):
+            opened = self._open()
+            state = opened.get("camera") or self._camera_state()
+        if not state.get("running"):
+            return {
+                "ok": False,
+                "error": "The camera is not running.",
+                "message": "The camera is not running yet.",
+            }
+
+        self._watch_active = True
+        self._watch_cancel_event.clear()
+        self._watch_target = target
+        self._watch_found_box = None
+        self._watch_found_label = None
+        self._watch_found_event.clear()
+        self._watch_spoken = False
+
+        self._watch_thread = threading.Thread(
+            target=self._watch_loop,
+            args=(target, threshold),
+            name="gui-watch-object",
+            daemon=True,
+        )
+        self._watch_thread.start()
+
+        return {
+            "ok": True,
+            "watching": True,
+            "target": target,
+            "message": (
+                f"I'm watching for your {target}. I'll let you know as soon "
+                f"I see it."
+            ),
+        }
+
+    def _watch_loop(self, target: str, threshold: Optional[float]) -> None:
+        """Continuously scan frames for the target object.
+
+        Runs on a background thread. When the object is detected, publishes
+        the target box and sets the found event so the GUI can speak.
+        Stops when cancelled or when the camera stops producing frames.
+        """
+        try:
+            while not self._watch_cancel_event.is_set():
+                frame = self._wait_for_frame(timeout=2.0)
+                if frame is None:
+                    continue
+                try:
+                    dets = self._detector.detect(frame, threshold=threshold)
+                except Exception:
+                    dets = []
+                matches = [
+                    d for d in dets
+                    if _label_matches_request(
+                        str(d.get("label") or ""), target
+                    )
+                ]
+                if matches:
+                    matches.sort(
+                        key=lambda d: float(d.get("score") or 0.0),
+                        reverse=True,
+                    )
+                    best = matches[0]
+                    box = best.get("box") or []
+                    label = best.get("label") or target
+                    with self._target_lock:
+                        self._last_target_box = [
+                            round(float(v), 4) for v in box
+                        ]
+                        self._last_target_label = label
+                    self._watch_found_box = list(box)
+                    self._watch_found_label = label
+                    self._watch_found_event.set()
+                    # Object found - stop watching (user can re-watch if needed).
+                    self._watch_active = False
+                    return
+                time.sleep(0.3)  # Don't hammer the camera.
+        except Exception as exc:  # never crash the watch thread
+            logger.error("Watch loop failed: %s", exc)
+        finally:
+            self._watch_active = False
+            self._watch_thread = None
+
+    def get_watch_state(self) -> dict:
+        """Return current watch state for the GUI.
+
+        Includes whether a watch is active, the target object, and whether
+        the object has been found (with box + label).  Consumes the found
+        event so it's only reported once.
+        """
+        found = False
+        box = None
+        label = None
+        if self._watch_found_event.is_set():
+            found = True
+            self._watch_found_event.clear()
+            with self._target_lock:
+                box = (
+                    list(self._last_target_box)
+                    if self._last_target_box else None
+                )
+                label = self._last_target_label
+            self._watch_found_box = box
+            self._watch_found_label = label
+        return {
+            "active": self._watch_active,
+            "target": self._watch_target,
+            "found": found,
+            "box": box,
+            "label": label,
+        }
+
+    def clear_watch(self) -> None:
+        """Stop watching and clear the target box."""
+        self._watch_cancel_event.set()
+        self._watch_active = False
+        self._watch_found_event.clear()
+        self._watch_spoken = False
+        self._watch_found_box = None
+        self._watch_found_label = None
+        self.clear_target()
+        self._watch_thread = None
 
     # ---------------------------------------------------------------- staged learn
     def _begin_learn_object(self, args: Dict[str, Any]) -> dict:
@@ -1256,48 +1448,24 @@ class CameraToolExecutor:
     @staticmethod
     def _find_object_message(request: str,
                              best: Optional[dict], scene: dict) -> str:
-        """Plain-language result; honest about uncertainty, never guessing."""
+        """Plain-language result: just the object name and position."""
         if not best:
-            visible = (
-                "Right now I can see: " + ", ".join(
-                    str(d.get("label") or "object")
-                    for d in []
-                ) + "."
-            ) if False else (
-                "I don't see any clearly identifiable objects in the current view."
-            )
-            if not scene.get("usable") and scene.get("detail"):
-                advice = (
-                    f" The view is {scene['detail']}, so I might be missing it; "
-                    "try better lighting or bringing the object closer."
-                )
-            else:
-                advice = " Try moving it closer to the camera or improving the lighting."
-            return (
-                f"I can't see your {request} right now.{advice} {visible}"
-            )
+            return f"I don't see a {request} right now. Try moving it closer or improving the lighting."
 
         label = str(best.get("label") or "object")
         score = float(best.get("score") or 0.0)
         percent = int(round(score * 100))
         confident_at = float(config.get("vision", "confident_threshold", 0.45))
         position = best.get("position") or {}
+        
         if score >= confident_at:
-            message = (
-                f"I found your {label} "
-                f"{position.get('description', 'in the camera view')}!"
-            )
+            message = f"{label} found {position.get('description', 'in view')} ({percent}%)"
         else:
-            message = (
-                f"I might see a {label} "
-                f"{position.get('description', 'in the camera view')}, but I'm "
-                f"only {percent}% confident, so I can't be sure."
-            )
-        if not scene.get("usable") and scene.get("detail"):
-            message += f" The view is {scene['detail']}, so I might be wrong."
+            message = f"Possible {label} {position.get('description', 'in view')} ({percent}%)"
+
         count = int(best.get("same_category_count") or 1)
         if count > 1:
-            message += f" I see {count} matching objects in total."
+            message += f" ({count} total)"
         return message
 
     # ---------------------------------------------------------- examine image

@@ -207,6 +207,11 @@ class DeskBuddy:
         self._stream_speech_for_turn = False
         self._streamed_speech_used = False
 
+        # Continuous object detection (runs when camera is open)
+        self._detection_thread: Optional[threading.Thread] = None
+        self._detection_stop_event = threading.Event()
+        self._detection_lease = None
+
     def _emit(self, event: str, payload: Optional[str] = None) -> None:
         """Notify the UI (GUI or CLI) about loop events."""
         callback = getattr(self, '_ui_callback', None)
@@ -238,6 +243,9 @@ class DeskBuddy:
 
         # Start scheduler
         self.scheduler.start()
+
+        # Start continuous object detection (if camera is available)
+        self._start_continuous_detection()
 
         self._running = True
         logger.info("Desk Buddy started. Say something!")
@@ -326,6 +334,111 @@ class DeskBuddy:
         warmup_thread = threading.Thread(target=_warmup, name="model-warmup", daemon=True)
         warmup_thread.start()
         self._warmup_thread = warmup_thread
+
+    def _start_continuous_detection(self) -> None:
+        """Start continuous object detection in background when camera is open."""
+        if self._detection_thread is not None and self._detection_thread.is_alive():
+            return
+        
+        from desk_buddy.utils.config import config
+        if not config.get("vision", "detection_enabled", True):
+            logger.info("Continuous detection disabled in config")
+            return
+            
+        self._detection_stop_event.clear()
+        self._detection_thread = threading.Thread(
+            target=self._continuous_detection_loop,
+            name="continuous-detection",
+            daemon=True
+        )
+        self._detection_thread.start()
+        logger.info("Continuous object detection started")
+
+    def _stop_continuous_detection(self) -> None:
+        """Stop continuous object detection."""
+        self._detection_stop_event.set()
+        if self._detection_thread is not None:
+            self._detection_thread.join(timeout=3.0)
+            self._detection_thread = None
+        
+        # Release model lease
+        if self._detection_lease is not None:
+            try:
+                self._detection_lease.release()
+            except Exception:
+                pass
+            self._detection_lease = None
+        logger.info("Continuous object detection stopped")
+
+    def _continuous_detection_loop(self) -> None:
+        """Background loop for continuous object detection."""
+        from desk_buddy.models.manager import MODEL_YOLO26, get_model_manager
+        from desk_buddy.vision.yolo_detector import get_yolo_detector
+        from desk_buddy.utils.config import config
+        
+        detector = get_yolo_detector()
+        interval = max(0.1, float(config.get("vision", "detection_interval_sec", 0.5)))
+        
+        while not self._detection_stop_event.is_set() and self._running:
+            try:
+                # Check if camera is open and detection is enabled
+                svc = camera_service()
+                if not svc.is_open:
+                    # Auto-start camera if detection is enabled but camera not open
+                    if config.get("vision", "detection_enabled", True) and svc.is_active:
+                        logger.info("Camera not open, starting for continuous detection...")
+                        svc.start()
+                        # Wait a bit for camera to open
+                        for _ in range(20):
+                            if svc.is_open:
+                                break
+                            time.sleep(0.1)
+                    # Release lease if camera still closed
+                    if not svc.is_open:
+                        if self._detection_lease is not None:
+                            try:
+                                self._detection_lease.release()
+                            except Exception:
+                                pass
+                            self._detection_lease = None
+                        time.sleep(1.0)
+                        continue
+                
+                # Acquire model lease for continuous detection
+                if self._detection_lease is None:
+                    try:
+                        self._detection_lease = get_model_manager().acquire(
+                            MODEL_YOLO26, "continuous camera detection"
+                        )
+                    except Exception as exc:
+                        logger.warning(f"Continuous detection model unavailable: {exc}")
+                        time.sleep(5.0)
+                        continue
+                
+                # Get frame and run detection
+                frame = svc.get_frame()
+                if frame is not None:
+                    try:
+                        detections = detector.detect(frame)
+                        # Update camera tools with latest detections
+                        if self.camera_tools and self.camera_tools.host:
+                            self.camera_tools.host.run_detection(frame)
+                    except Exception as exc:
+                        logger.debug(f"Continuous detection error: {exc}")
+                
+            except Exception as exc:
+                logger.debug(f"Continuous detection loop error: {exc}")
+            
+            # Sleep until next interval
+            self._detection_stop_event.wait(interval)
+        
+        # Cleanup on exit
+        if self._detection_lease is not None:
+            try:
+                self._detection_lease.release()
+            except Exception:
+                pass
+            self._detection_lease = None
 
     def _run_loop(self) -> None:
         """Main half-duplex voice loop."""
@@ -1496,6 +1609,9 @@ class DeskBuddy:
         """Stop Desk Buddy."""
         logger.info("Stopping Desk Buddy...")
         self._running = False
+
+        # Stop continuous detection
+        self._stop_continuous_detection()
 
         # Stop components
         try:

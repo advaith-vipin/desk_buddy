@@ -384,12 +384,12 @@ class DeskBuddy:
                 # Check if camera is open and detection is enabled
                 svc = camera_service()
                 if not svc.is_open:
-                    # Auto-start camera if detection is enabled but camera not open
-                    if config.get("vision", "detection_enabled", True) and svc.is_active:
+                    # Auto-start camera if detection is enabled
+                    if config.get("vision", "detection_enabled", True):
                         logger.info("Camera not open, starting for continuous detection...")
                         svc.start()
                         # Wait a bit for camera to open
-                        for _ in range(20):
+                        for _ in range(50):
                             if svc.is_open:
                                 break
                             time.sleep(0.1)

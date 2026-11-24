@@ -282,6 +282,12 @@ class DeskBuddyGUI:
         self._last_faces: List[dict] = []
         self._state_lock = threading.Lock()
 
+        # Watch mode state: tracks a watch in progress and whether we've
+        # already spoken about the found object.
+        self._watch_active = False
+        self._watch_target = ""
+        self._watch_spoken = False
+
         # Curiosity: Desk Buddy may ask about unfamiliar objects it sees.
         self._curiosity_pending: Optional[dict] = None
         self._curiosity_lock = threading.Lock()
@@ -400,6 +406,7 @@ class DeskBuddyGUI:
         self.detection_stats_var = tk.StringVar(value="Detection: idle")
         self.memory_count_var = tk.StringVar(value="Memory: 0/20")
         self.current_search_var = tk.StringVar(value="Search: idle")
+        self.watch_status_var = tk.StringVar(value="Watch: idle")
         self.curiosity_var = tk.BooleanVar(
             value=bool(config.get("personality", "enabled", True))
         )
@@ -747,6 +754,12 @@ class DeskBuddyGUI:
             textvariable=self.current_search_var,
             foreground="#444444",
         ).grid(row=8, column=0, columnspan=2, sticky="w", pady=(2, 2))
+
+        ttk.Label(
+            parent,
+            textvariable=self.watch_status_var,
+            foreground="#444444",
+        ).grid(row=9, column=0, columnspan=2, sticky="w", pady=(2, 2))
 
         ttk.Label(
             parent,
@@ -1113,7 +1126,7 @@ class DeskBuddyGUI:
                     box, label = tools.get_target_box()
                     active = bool(tools._active_operation)
                     self.cancel_btn.config(
-                        state=tk.NORMAL if active else tk.DISABLED
+                        state=tk.NORMAL if active or tools._watch_active else tk.DISABLED
                     )
                     if active:
                         self.current_search_var.set(
@@ -1121,6 +1134,36 @@ class DeskBuddyGUI:
                         )
                     else:
                         self.current_search_var.set("Search: idle")
+                    # Watch mode: check if the watched object has been found.
+                    watch = tools.get_watch_state()
+                    if watch["active"]:
+                        self.watch_status_var.set(
+                            f"Watch: looking for {watch['target']}..."
+                        )
+                    elif watch["found"] and watch["label"]:
+                        self.watch_status_var.set(
+                            f"Watch: found {watch['label']}!"
+                        )
+                        if not self._watch_spoken:
+                            self._watch_spoken = True
+                            buddy = self.buddy
+                            tts = getattr(buddy, "tts", None) if buddy is not None else None
+                            if tts is not None:
+                                threading.Thread(
+                                    target=self._speak_phrase,
+                                    args=(
+                                        tts,
+                                        f"I found your {watch['label']}!",
+                                    ),
+                                    name="gui-watch-found-tts",
+                                    daemon=True,
+                                ).start()
+                            self._append(
+                                f"Desk Buddy: I found your {watch['label']}!\n",
+                                "buddy",
+                            )
+                    else:
+                        self.watch_status_var.set("Watch: idle")
                     if self._camera_window_alive():
                         win = self._camera_window
                         if box is not None:
@@ -2258,10 +2301,8 @@ class DeskBuddyGUI:
                 except Exception:
                     pass
             if generation == self._camera_generation:
-                try:
-                    camera_service().stop()
-                except Exception:
-                    pass
+                # Don't stop camera_service here - keep it running in background for continuous detection
+                pass
 
         threading.Thread(
             target=teardown, name="gui-camera-teardown", daemon=True

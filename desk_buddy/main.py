@@ -261,6 +261,10 @@ class DeskBuddy:
             self.scheduler.start()
         except Exception:
             pass
+        
+        # Start continuous object detection (if camera is available)
+        self._start_continuous_detection()
+        
         self._running = True
 
     def _init_components(self) -> None:

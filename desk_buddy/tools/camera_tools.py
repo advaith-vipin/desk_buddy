@@ -48,6 +48,11 @@ from desk_buddy.vision.unified_search import (
     plan_search,
     _label_matches_request,
 )
+from desk_buddy.vision.object_parser import (
+    parse_object_request,
+    correct_object_name,
+    is_vague_object,
+)
 
 TOOL_DEFINITIONS: List[ToolDefinition] = [
     ToolDefinition(
@@ -491,6 +496,8 @@ class CameraToolExecutor:
         self._last_target_box: Optional[List[float]] = None
         self._last_target_label: Optional[str] = None
         self._target_lock = threading.Lock()
+        # Conversation context: last object target for pronoun resolution.
+        self._last_object_target: Optional[str] = None
 
     def set_host(self, host) -> None:
         if host is not None:
@@ -724,6 +731,36 @@ class CameraToolExecutor:
         request = str(args.get("object") or "").strip()
         if not request:
             return {"ok": False, "error": "No object was specified."}
+
+        # Convert natural language into a clear object-search target:
+        # correct typos ("battrey" -> "battery"), parse descriptions
+        # ("the thing I charge my phone with" -> "phone charger"), and
+        # resolve pronouns ("it", "that") from conversation context.
+        context = {"last_object": self._last_object_target or ""}
+        target = parse_object_request(request, context)
+        if not target:
+            return {
+                "ok": False,
+                "error": "I wasn't sure which object you meant. "
+                         "Try naming it, e.g. 'find my battery'.",
+            }
+
+        # Vague attribute requests ("find something red") are not a single
+        # object search; send them to the scene examiner instead.
+        if is_vague_object(target):
+            return {
+                "ok": False,
+                "error": (
+                    "That sounds like an attribute question rather than one "
+                    "object. Try 'what objects are on my desk?' or name a "
+                    "specific object."
+                ),
+            }
+
+        # Remember the target so pronouns work next turn.
+        self._last_object_target = target
+        args = dict(args)
+        args["object"] = target
 
         # Only one search/track/learn at a time; reject if another is active.
         if self._active_operation and self._active_operation != "find":

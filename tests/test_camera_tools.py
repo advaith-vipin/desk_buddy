@@ -549,3 +549,118 @@ def test_cancel_learn_object_discards_staged(fake_manager):
         assert listed["count"] == 0
     finally:
         _reset_memory()
+
+
+def test_find_corrects_typos_before_search(fake_manager, monkeypatch):
+    from desk_buddy.vision.unified_search import ObjectSearchResult
+
+    captured = {}
+
+    class FakeSearch:
+        def __init__(self, primary=None, grounding=None):
+            pass
+
+        def search(self, _frames, request, **_kwargs):
+            captured["request"] = request
+            return ObjectSearchResult(
+                requested=request, found=True, supported=True, label="battery",
+                score=0.8, box=[0.2, 0.3, 0.5, 0.6], count=1,
+                sources=["YOLO26n"],
+                detections=[{"label": "battery", "score": 0.8,
+                             "box": [0.2, 0.3, 0.5, 0.6]}],
+                message="",
+                note=None,
+            )
+
+    monkeypatch.setattr(camera_tools, "UnifiedObjectSearch", FakeSearch)
+    executor = _executor(FakeHost(np.zeros((480, 640, 3), dtype=np.uint8)))
+
+    result = executor.execute("find_objects_in_camera",
+                              {"object": "my battrey", "attempts": 1})
+
+    assert result["ok"] is True
+    assert result["found"] is True
+    # The typo was corrected before the search ran.
+    assert captured["request"] == "battery"
+    assert result["label"] == "battery"
+
+
+def test_find_parses_description(fake_manager, monkeypatch):
+    from desk_buddy.vision.unified_search import ObjectSearchResult
+
+    captured = {}
+
+    class FakeSearch:
+        def __init__(self, primary=None, grounding=None):
+            pass
+
+        def search(self, _frames, request, **_kwargs):
+            captured["request"] = request
+            return ObjectSearchResult(
+                requested=request, found=True, supported=False, label="phone charger",
+                score=0.7, box=[0.1, 0.2, 0.4, 0.5], count=1,
+                sources=["Grounding DINO"],
+                detections=[{"label": "phone charger", "score": 0.7,
+                             "box": [0.1, 0.2, 0.4, 0.5]}],
+                message="",
+                note="open-vocabulary",
+            )
+
+    monkeypatch.setattr(camera_tools, "UnifiedObjectSearch", FakeSearch)
+    executor = _executor(FakeHost(np.zeros((480, 640, 3), dtype=np.uint8)))
+
+    result = executor.execute("find_objects_in_camera",
+                              {"object": "the thing I charge my phone with",
+                               "attempts": 1})
+
+    assert result["ok"] is True
+    assert result["found"] is True
+    assert captured["request"] == "phone charger"
+
+
+def test_find_remembers_last_object_for_pronouns(fake_manager, monkeypatch):
+    from desk_buddy.vision.unified_search import ObjectSearchResult
+
+    captured = []
+
+    class FakeSearch:
+        def __init__(self, primary=None, grounding=None):
+            pass
+
+        def search(self, _frames, request, **_kwargs):
+            captured.append(request)
+            return ObjectSearchResult(
+                requested=request, found=True, supported=True, label="battery",
+                score=0.8, box=[0.2, 0.3, 0.5, 0.6], count=1,
+                sources=["YOLO26n"],
+                detections=[{"label": "battery", "score": 0.8,
+                             "box": [0.2, 0.3, 0.5, 0.6]}],
+                message="",
+                note=None,
+            )
+
+    monkeypatch.setattr(camera_tools, "UnifiedObjectSearch", FakeSearch)
+    executor = _executor(FakeHost(np.zeros((480, 640, 3), dtype=np.uint8)))
+
+    # First search establishes context.
+    r1 = executor.execute("find_objects_in_camera",
+                          {"object": "find my battery", "attempts": 1})
+    assert r1["found"] is True
+    assert captured[-1] == "battery"
+
+    # Pronoun resolves to the last object.
+    r2 = executor.execute("find_objects_in_camera",
+                          {"object": "where is it", "attempts": 1})
+    assert r2["found"] is True
+    assert captured[-1] == "battery"
+    assert executor._last_object_target == "battery"
+
+
+def test_find_rejects_vague_attribute_requests(fake_manager):
+    executor = _executor(FakeHost(np.zeros((480, 640, 3), dtype=np.uint8)))
+
+    result = executor.execute("find_objects_in_camera",
+                              {"object": "find something red", "attempts": 1})
+
+    assert result["ok"] is False
+    assert "attribute" in result["error"].lower()

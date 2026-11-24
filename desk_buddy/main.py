@@ -22,6 +22,7 @@ from desk_buddy.photos.tools import PhotoToolExecutor
 from desk_buddy.scheduler.reminder_scheduler import ReminderScheduler, get_scheduler, stop_scheduler
 from desk_buddy.tools.runner import ToolRunner, summarize_tool_result
 from desk_buddy.tools.camera_tools import CameraToolExecutor, DefaultCameraHost, get_camera_tools
+from desk_buddy.vision.object_parser import parse_object_request
 from desk_buddy.models.manager import get_model_manager
 from desk_buddy.utils.config import config
 from desk_buddy.utils.logging import state_logger, logger, setup_logging
@@ -270,23 +271,68 @@ class DeskBuddy:
         if not self.stt.initialize():
             logger.warning("STT initialization failed. Voice input won't work.")
 
-        # The conversation LLM is deliberately not initialized or warmed here.
-        # Ollama loads it on the first real request, and the central model
-        # manager tracks that use, so startup never holds Qwen in RAM.
-        logger.info("LLM will load on first use")
-
         # Initialize TTS
         logger.info("Initializing TTS...")
         if not self.tts.initialize():
             logger.warning("TTS initialization failed. Using fallback.")
 
+        # Pre-warm models in background for instant first response
+        self._start_model_warmup()
+
         logger.info("All components initialized")
+
+    def _start_model_warmup(self) -> None:
+        """Pre-warm LLM and vision models in background for low-latency first response."""
+        import threading
+        
+        def _warmup():
+            try:
+                # Warm up LLM (gets model loaded in Ollama)
+                logger.info("Pre-warming LLM...")
+                self.llm.initialize()
+                if self.llm.is_available():
+                    # Quick generation to load model into Ollama RAM
+                    self.llm.generate(
+                        [{"role": "user", "content": "hi"}],
+                        max_new_tokens=5,
+                        temperature=0.1,
+                    )
+                    logger.info("LLM pre-warmed successfully")
+            except Exception as e:
+                logger.debug(f"LLM warmup failed (will retry on first use): {e}")
+            
+            try:
+                # Warm up YOLO detector
+                logger.info("Pre-warming YOLO detector...")
+                from desk_buddy.models.manager import MODEL_YOLO26, get_model_manager
+                lease = get_model_manager().acquire(MODEL_YOLO26, "warmup")
+                lease.release()
+                logger.info("YOLO detector pre-warmed successfully")
+            except Exception as e:
+                logger.debug(f"YOLO warmup failed (will load on demand): {e}")
+            
+            try:
+                # Warm up face recognition if enabled
+                from desk_buddy.utils.config import config
+                if config.get("face_recognition", "enabled", True):
+                    logger.info("Pre-warming face recognition...")
+                    from desk_buddy.models.manager import MODEL_FACE, get_model_manager
+                    lease = get_model_manager().acquire(MODEL_FACE, "warmup")
+                    lease.release()
+                    logger.info("Face recognition pre-warmed successfully")
+            except Exception as e:
+                logger.debug(f"Face recognition warmup failed (will load on demand): {e}")
+        
+        warmup_thread = threading.Thread(target=_warmup, name="model-warmup", daemon=True)
+        warmup_thread.start()
+        self._warmup_thread = warmup_thread
 
     def _run_loop(self) -> None:
         """Main half-duplex voice loop."""
         state_logger.set_state('IDLE')
         mic_failures = 0
         last_mic_warning = 0.0
+        first_turn = True
 
         while self._running:
             try:
@@ -333,6 +379,12 @@ class DeskBuddy:
                 # Voice turn: allow sentence-streamed speech (reset per turn).
                 self._stream_speech_for_turn = True
                 self._streamed_speech_used = False
+
+                # Wait for model warmup on first turn to ensure instant response
+                if first_turn and hasattr(self, '_warmup_thread') and self._warmup_thread.is_alive():
+                    logger.info("Waiting for model warmup to complete...")
+                    self._warmup_thread.join(timeout=10.0)
+                first_turn = False
 
                 # Naming / one-time answers are short ("gym", "yes") and often
                 # low-confidence — route them to the pending flow instead of
@@ -770,6 +822,18 @@ class DeskBuddy:
         obj = self._extract_camera_object(text)
         if not obj:
             return None
+
+        # Watch mode: continuously watch for an object and speak when found.
+        if re.search(r"\bwatch\b|\btell me when\b|\balert me\b|\bnotify me\b", lowered):
+            target = parse_object_request(text)
+            if not target:
+                return "I wasn't sure which object to watch for. Try 'watch for my battery'."
+            result = tools.execute(
+                "watch_objects_in_camera",
+                {"object": target},
+            )
+            return str(result.get("message") or f"I'm watching for your {target}.")
+
         if self._VAGUE_OBJECT_RE.search(obj or ""):
             # "find something red", "anything blue" — an attribute question,
             # not a concrete object: examine the view instead.
@@ -1194,10 +1258,19 @@ class DeskBuddy:
 
     def _chat_with_llm(self, text: str, intent: str = 'conversation') -> str:
         """Get response from LLM for general conversation."""
+        # Quick responses for common queries (no LLM needed)
+        quick_response = self._quick_response(text)
+        if quick_response:
+            return quick_response
+
+        # Ensure LLM is initialized
         if not self.llm.is_available():
-            message = self._provider_unavailable_message()
-            self._note_provider_failure(text)
-            return message
+            logger.info("LLM not available, initializing...")
+            self.llm.initialize()
+            if not self.llm.is_available():
+                message = self._provider_unavailable_message()
+                self._note_provider_failure(text)
+                return message
 
         self._emit('sending_llm')
         now = datetime.now().strftime("%A, %B %d, %Y at %I:%M %p")
@@ -1249,9 +1322,67 @@ class DeskBuddy:
         if response:
             self._last_failed_text = None
             return response.strip()
+        
+        # Fallback to fast model for instant response
+        fast_response = self._fast_model_response(text)
+        if fast_response:
+            return fast_response
+            
         message = self._provider_unavailable_message()
         self._note_provider_failure(text)
         return message
+
+    def _quick_response(self, text: str) -> Optional[str]:
+        """Instant responses for common queries without LLM."""
+        lowered = text.lower().strip()
+        
+        # Time queries
+        if any(phrase in lowered for phrase in ['what time', 'current time', 'time is it']):
+            from datetime import datetime
+            return datetime.now().strftime("It's %I:%M %p on %A, %B %d.")
+        
+        # Date queries
+        if any(phrase in lowered for phrase in ['what date', 'today\'s date', 'what day']):
+            from datetime import datetime
+            return datetime.now().strftime("Today is %A, %B %d, %Y.")
+        
+        # Greetings
+        if lowered in ('hi', 'hello', 'hey', 'hi there', 'hello there'):
+            return "Hey! How can I help?"
+        
+        # Identity
+        if 'who are you' in lowered or 'what are you' in lowered:
+            return "I'm Desk Buddy, your local voice assistant."
+        
+        # Thanks
+        if lowered in ('thanks', 'thank you', 'thx'):
+            return "You're welcome!"
+        
+        return None
+
+    def _fast_model_response(self, text: str) -> Optional[str]:
+        """Use the fast local model for instant fallback response."""
+        try:
+            fast_model = getattr(self.llm, 'fast_model', None)
+            if not fast_model:
+                return None
+            
+            # Use the LLM engine's generate_json with a simple prompt for fast response
+            from desk_buddy.llm.engine import get_llm
+            llm = get_llm()
+            
+            # Quick prompt for fast model
+            prompt = f"Answer in 1-2 short sentences: {text}"
+            response = llm.generate(
+                [{"role": "user", "content": prompt}],
+                max_new_tokens=40,
+                temperature=0.3,
+            )
+            if response:
+                return response.strip()
+        except Exception as e:
+            logger.debug(f"Fast model fallback failed: {e}")
+        return None
 
     def _stream_llm_and_speak(self, messages, system_prompt) -> Optional[str]:
         """Stream the chat reply: show tokens live, speak complete sentences.

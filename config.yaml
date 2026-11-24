@@ -5,11 +5,11 @@ audio:
   chunk_size: 1024
   device_index: null  # null = default device
   preferred_device_name: "M4"  # prefer Bluetooth M4 mic/speaker when found
-  loudness_threshold: 0.015  # RMS threshold for voice detection
-  silence_duration_ms: 450   # ms of silence to end utterance (900 was adding latency)
-  min_utterance_ms: 200      # minimum utterance length
-  cooldown_ms: 200           # ms to wait after speaking before listening
-  input_mode: "text"        # "voice" (microphone) or "text" (type in GUI)
+  loudness_threshold: 0.012  # slightly lower = faster voice detection
+  silence_duration_ms: 300   # reduced from 450 for lower latency
+  min_utterance_ms: 150      # reduced from 200 for faster response
+  cooldown_ms: 150           # reduced from 200 for faster turn-around
+  input_mode: "voice"        # "voice" (microphone) or "text" (type in GUI)
 
 stt:
   model_size: "tiny"  # tiny is ~3x faster than base on Pi CPU
@@ -29,7 +29,7 @@ llm:
   preferred_provider: "ollama"
   quota_cooldown_sec: 3600
   rate_limit_cooldown_sec: 60
-  transient_backoff_sec: 5
+  transient_backoff_sec: 3
   providers:
     - id: "ollama"
       name: "Local Ollama"
@@ -56,12 +56,12 @@ llm:
   ollama_model: "qwen3.5:4b"
   ollama_host: "http://localhost:11434"
   # How long Ollama keeps an idle model in RAM ("5m", "30m", 0).
-  keep_alive: "5m"
+  keep_alive: "10m"
   # Shared model manager unloads the conversation model after this idle time.
-  idle_unload_sec: 300
-  temperature: 0.7
-  top_p: 0.95
-  max_new_tokens: 80
+  idle_unload_sec: 600
+  temperature: 0.5
+  top_p: 0.9
+  max_new_tokens: 60
 
 tts:
   engine: "piper"  # piper

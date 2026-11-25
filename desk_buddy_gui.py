@@ -2040,6 +2040,11 @@ class DeskBuddyGUI:
         # Check both advanced.auto_open_camera and gui.show_camera_window
         auto_open = self.settings["advanced"].get("auto_open_camera", False)
         show_window = self.settings.get("gui", {}).get("show_camera_window", False)
+        
+        # Always start camera service for background detection (continuous detection)
+        if auto_open:
+            camera_service().start()
+        
         if auto_open and show_window:
             if not self._face_recognition_enabled:
                 self._show_chat()

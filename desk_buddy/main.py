@@ -244,6 +244,9 @@ class DeskBuddy:
         # Start scheduler
         self.scheduler.start()
 
+        # Start camera service for background detection
+        camera_service().start()
+
         # Start continuous object detection (if camera is available)
         self._start_continuous_detection()
 
@@ -261,6 +264,9 @@ class DeskBuddy:
             self.scheduler.start()
         except Exception:
             pass
+        
+        # Start camera service for background detection
+        camera_service().start()
         
         # Start continuous object detection (if camera is available)
         self._start_continuous_detection()
@@ -383,6 +389,8 @@ class DeskBuddy:
         detector = get_yolo_detector()
         interval = max(0.1, float(config.get("vision", "detection_interval_sec", 0.5)))
         
+        logger.info("Continuous detection loop started")
+        
         while not self._detection_stop_event.is_set() and self._running:
             try:
                 # Check if camera is open and detection is enabled
@@ -391,12 +399,17 @@ class DeskBuddy:
                     # Auto-start camera if detection is enabled
                     if config.get("vision", "detection_enabled", True):
                         logger.info("Camera not open, starting for continuous detection...")
-                        svc.start()
+                        started = svc.start()
+                        if not started:
+                            logger.warning("Camera service start() returned False, waiting for supervisor...")
                         # Wait a bit for camera to open
-                        for _ in range(50):
+                        for i in range(100):
                             if svc.is_open:
+                                logger.info(f"Camera opened after {i+1} attempts")
                                 break
                             time.sleep(0.1)
+                        else:
+                            logger.warning("Camera did not open after 10 seconds")
                     # Release lease if camera still closed
                     if not svc.is_open:
                         if self._detection_lease is not None:

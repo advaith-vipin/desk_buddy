@@ -187,10 +187,16 @@ class DeskBuddy:
             self.camera_tools = get_camera_tools()
         except Exception as exc:
             logger.warning("Camera tools are unavailable: %s", exc)
+        
+        # Photos feature - check config flag
         try:
-            self.photo_store = get_photo_store()
-            self.photo_tools = PhotoToolExecutor(store=self.photo_store)
-            self.photo_router = PhotoCommandRouter(self.photo_tools)
+            if config.get("photos", "enabled", False):
+                self.photo_store = get_photo_store()
+                self.photo_tools = PhotoToolExecutor(store=self.photo_store)
+                self.photo_router = PhotoCommandRouter(self.photo_tools)
+                logger.info("Photos feature enabled")
+            else:
+                logger.info("Photos feature disabled (set photos.enabled: true in config to enable)")
         except Exception as exc:
             logger.error("Photo management is unavailable: %s", exc)
         if (

@@ -158,6 +158,15 @@ object_memory:
   match_threshold: 0.72
   directory: "./data/object_memory"
 
+# Photos: capture, gallery, search, delete. Disabled by default.
+photos:
+  enabled: false
+  directory: "./captured_photos"
+  jpeg_quality: 90
+  min_free_mb: 50
+  confirmation_ttl_sec: 120
+  confirm_delete_threshold: 2
+
 # Independent AI personality: Desk Buddy may start conversations about things
 # it sees, ask about unfamiliar objects, and suggest guesses. Controls let you
 # enable/disable/silence independent chatter and set a cooldown between

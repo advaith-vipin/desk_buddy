@@ -200,6 +200,10 @@ class GuiCameraHost:
         self.gui._ui_call(self.gui._close_camera)
         return {"closed": True, "state": "closed"}
 
+    def close_preview_window(self) -> dict:
+        self.gui._ui_call(self.gui._close_preview_window)
+        return {"closed": True, "state": "closed"}
+
     def latest_frame(self):
         return camera_service().get_frame()
 

@@ -461,6 +461,10 @@ class DefaultCameraHost:
         camera_service().stop()
         return {"closed": True, "state": "closed"}
 
+    def close_preview_window(self) -> dict:
+        # No-op for headless mode
+        return {"closed": True, "state": "closed"}
+
     def latest_frame(self):
         return camera_service().get_frame()
 
@@ -545,47 +549,65 @@ class CameraToolExecutor:
         call_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         try:
-            # Auto-open compact camera window for camera queries (except close)
+            # Tools that need camera preview
             camera_tools_needing_preview = {
                 "get_camera_snapshot", "find_objects_in_camera", "learn_object",
                 "examine_camera_image", "get_camera_status", "open_camera",
                 "begin_learn_object", "confirm_learn_object", "cancel_learn_object",
                 "delete_learned_object", "list_learned_objects", "watch_objects_in_camera"
             }
+            
+            # Tools that should close window after answering (not watch mode)
+            tools_that_close_after = {
+                "get_camera_snapshot", "find_objects_in_camera", "learn_object",
+                "examine_camera_image", "get_camera_status", "open_camera",
+                "begin_learn_object", "confirm_learn_object", "cancel_learn_object",
+                "delete_learned_object", "list_learned_objects"
+            }
+            
+            # Auto-open compact camera window for camera queries
             if name in camera_tools_needing_preview:
-                # Open compact preview window if not already open
                 if hasattr(self.host, 'open_camera_compact'):
                     self.host.open_camera_compact(compact=True)
             
+            # Execute the tool
             if name == "get_camera_snapshot":
-                return self._snapshot()
-            if name == "find_objects_in_camera":
-                return self._find_object(args or {})
-            if name == "learn_object":
-                return self._learn_object(args or {})
-            if name == "examine_camera_image":
-                return self._examine_image(args or {})
-            if name == "get_camera_status":
-                return self._status()
-            if name == "open_camera":
-                return self._open(compact=True)
-            if name == "close_camera":
-                return self._close()
-            if name == "cancel_operation":
-                return self._cancel_operation()
-            if name == "begin_learn_object":
-                return self._begin_learn_object(args or {})
-            if name == "confirm_learn_object":
-                return self._confirm_learn_object(args or {})
-            if name == "cancel_learn_object":
-                return self._cancel_learn_object(args or {})
-            if name == "delete_learned_object":
-                return self._delete_learned_object(args or {})
-            if name == "list_learned_objects":
-                return self._list_learned_objects()
-            if name == "watch_objects_in_camera":
-                return self._watch_object(args or {})
-            return {"ok": False, "error": f"Unknown camera tool '{name}'."}
+                result = self._snapshot()
+            elif name == "find_objects_in_camera":
+                result = self._find_object(args or {})
+            elif name == "learn_object":
+                result = self._learn_object(args or {})
+            elif name == "examine_camera_image":
+                result = self._examine_image(args or {})
+            elif name == "get_camera_status":
+                result = self._status()
+            elif name == "open_camera":
+                result = self._open(compact=True)
+            elif name == "close_camera":
+                result = self._close()
+            elif name == "cancel_operation":
+                result = self._cancel_operation()
+            elif name == "begin_learn_object":
+                result = self._begin_learn_object(args or {})
+            elif name == "confirm_learn_object":
+                result = self._confirm_learn_object(args or {})
+            elif name == "cancel_learn_object":
+                result = self._cancel_learn_object(args or {})
+            elif name == "delete_learned_object":
+                result = self._delete_learned_object(args or {})
+            elif name == "list_learned_objects":
+                result = self._list_learned_objects()
+            elif name == "watch_objects_in_camera":
+                result = self._watch_object(args or {})
+            else:
+                return {"ok": False, "error": f"Unknown camera tool '{name}'."}
+            
+            # Close compact camera window after answering (except watch mode)
+            if name in tools_that_close_after:
+                if hasattr(self.host, 'close_preview_window'):
+                    self.host.close_preview_window()
+            
+            return result
         except Exception as exc:
             logger.error("Camera tool %s failed: %s", name, exc)
             return {"ok": False, "error": f"Camera tool failed: {exc}"}

@@ -46,11 +46,21 @@ class CameraWindow(tk.Toplevel):
         on_detection_toggle: Optional[Callable[[bool], None]] = None,
         detection_enabled: bool = True,
         transient: bool = True,
+        compact: bool = False,
     ):
         super().__init__(parent)
         self.title("Desk Buddy - Camera")
-        self.geometry("800x640")
-        self.minsize(520, 420)
+        
+        if compact:
+            # Small corner window
+            self.geometry("320x240")
+            self.minsize(240, 180)
+            self.attributes("-topmost", True)  # Stay on top
+            self.overrideredirect(False)  # Keep window decorations for drag
+        else:
+            self.geometry("800x640")
+            self.minsize(520, 420)
+        
         if transient:
             self.transient(parent)
 

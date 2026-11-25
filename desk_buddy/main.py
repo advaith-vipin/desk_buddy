@@ -121,6 +121,22 @@ _KNOWN_COMMAND_PHRASES = [
     "what is the date today?",
 ]
 
+# Camera-related keywords for auto-managing preview window
+_CAMERA_KEYWORDS = (
+    "camera", "see", "look", "watch", "find", "detect", "object", "what do you see",
+    "what can you see", "whats in front", "what's in front", "show me", "take picture",
+    "snapshot", "photo", "picture", "view", "preview", "open camera", "close camera",
+    "camera status", "camera on", "camera off", "detect", "detecting", "identify",
+    "recognize", "recognise", "where is", "locate", "scan"
+)
+
+
+def _is_camera_query(text: str) -> bool:
+    """Check if text is a camera-related query."""
+    lowered = text.lower().strip()
+    return any(kw in lowered for kw in _CAMERA_KEYWORDS)
+
+
 # Global buddy instance for tool access
 _buddy_instance: Optional["DeskBuddy"] = None
 
@@ -602,6 +618,21 @@ class DeskBuddy:
         self._stream_speech_for_turn = bool(stream_speech)
         self._streamed_speech_used = False
         cleaned = text.strip()
+
+        # Camera window management: open compact window for camera queries,
+        # close it for non-camera queries
+        is_camera = _is_camera_query(cleaned)
+        if hasattr(self, '_last_was_camera_query'):
+            if self._last_was_camera_query and not is_camera:
+                # Close compact camera window
+                try:
+                    from desk_buddy.desk_buddy_gui import get_gui
+                    gui = get_gui()
+                    if gui and gui._camera_window_alive():
+                        gui._ui_call(gui._close_preview_window)
+                except Exception:
+                    pass
+        self._last_was_camera_query = is_camera
 
         # Camera commands are explicit tools owned by the GUI. Handle them
         # before reminder/clarification state so "open camera" always works.

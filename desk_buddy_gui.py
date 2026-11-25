@@ -192,6 +192,10 @@ class GuiCameraHost:
         self.gui._ui_call(self.gui._open_camera_window)
         return {"opened": True, "state": "starting"}
 
+    def open_camera_compact(self, compact: bool = True) -> dict:
+        self.gui._ui_call(lambda: self.gui._open_camera_window(compact=compact))
+        return {"opened": True, "state": "starting", "compact": compact}
+
     def close_camera(self) -> dict:
         self.gui._ui_call(self.gui._close_camera)
         return {"closed": True, "state": "closed"}
@@ -2068,7 +2072,7 @@ class DeskBuddyGUI:
         else:
             self._show_chat()
 
-    def _open_camera_window(self) -> None:
+    def _open_camera_window(self, compact: bool = False) -> None:
         """Create the preview window (idempotent) and start detection."""
         if self._shutting_down:
             return
@@ -2095,6 +2099,7 @@ class DeskBuddyGUI:
                 # the main window is withdrawn, so only mark the preview as
                 # transient once the chat is visible.
                 transient=self._chat_open,
+                compact=compact,
             )
         except Exception as exc:
             logger.error("Could not open camera window: %s", exc)

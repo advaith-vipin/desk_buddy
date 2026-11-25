@@ -545,6 +545,18 @@ class CameraToolExecutor:
         call_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         try:
+            # Auto-open compact camera window for camera queries (except close)
+            camera_tools_needing_preview = {
+                "get_camera_snapshot", "find_objects_in_camera", "learn_object",
+                "examine_camera_image", "get_camera_status", "open_camera",
+                "begin_learn_object", "confirm_learn_object", "cancel_learn_object",
+                "delete_learned_object", "list_learned_objects", "watch_objects_in_camera"
+            }
+            if name in camera_tools_needing_preview:
+                # Open compact preview window if not already open
+                if hasattr(self.host, 'open_camera_compact'):
+                    self.host.open_camera_compact(compact=True)
+            
             if name == "get_camera_snapshot":
                 return self._snapshot()
             if name == "find_objects_in_camera":
@@ -556,7 +568,7 @@ class CameraToolExecutor:
             if name == "get_camera_status":
                 return self._status()
             if name == "open_camera":
-                return self._open()
+                return self._open(compact=True)
             if name == "close_camera":
                 return self._close()
             if name == "cancel_operation":
@@ -645,8 +657,12 @@ class CameraToolExecutor:
         }
 
     # ------------------------------------------------------------ open/close
-    def _open(self) -> dict:
-        result = dict(self.host.open_camera() or {})
+    def _open(self, compact: bool = False) -> dict:
+        # If host supports compact mode, pass it
+        if hasattr(self.host, 'open_camera_compact'):
+            result = dict(self.host.open_camera_compact(compact) or {})
+        else:
+            result = dict(self.host.open_camera() or {})
         # Give the shared camera a moment to deliver its first frame.
         deadline = time.monotonic() + 5.0
         while time.monotonic() < deadline:

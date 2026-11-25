@@ -765,6 +765,11 @@ JSON:"""
             r'(mark|complete|finish|finished|completed)\b.*\bdone\b',
             r'.*\boff my list\b',
             r'(i |ive |i\'ve |just )?(finished|completed)\b',
+            # "do it again", "repeat that", "do that again", "how about now",
+            # "try again", "one more time", "again please"
+            r'(do it again|repeat that|do that again|try again|one more time|again please)\b',
+            r'(how about now|what about now|now then|right now)\b',
+            r'(reschedule|remind me) (again|later)\b',
         ]
         # Bare "move dentist appointment" (verb + named item, no new value):
         # Agent 2 asks for the new name/date instead of dropping to chat.

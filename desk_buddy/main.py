@@ -1400,34 +1400,27 @@ class DeskBuddy:
             pending = []
         if pending:
             task_lines = []
-            for r in pending[:6]:
+            for r in pending[:4]:
                 line = f"- {r.title} ({r.kind})"
                 if r.due_at:
                     line += f" due {r.due_at}"
                 task_lines.append(line)
-            if len(pending) > 6:
-                task_lines.append(f"(+{len(pending) - 6} more)")
+            if len(pending) > 4:
+                task_lines.append(f"(+{len(pending) - 4} more)")
             task_list = "\n".join(task_lines)
         else:
             task_list = "(none)"
 
         if self._history:
-            history = "\n".join(f"User: {u}\nDesk Buddy: {a}" for u, a in self._history[-2:])
+            history = "\n".join(f"User: {u}\nDesk Buddy: {a}" for u, a in self._history[-1:])
         else:
             history = "(none)"
 
         # Kept compact on purpose: on Pi CPU every prompt token adds prefill
         # time (~200-300 tok/s), and the first spoken sentence waits for it.
         system_prompt = (
-            "You are Desk Buddy, a warm, funny desk companion — a close friend "
-            "who lives on the user's desk, not a bot. Talk with contractions, "
-            "react to their mood before facts, vary every reply, and let a bit "
-            "of dry humor slip in. 1-3 short spoken sentences: no markdown, "
-            "lists, emojis or symbols, and never repeat their question back. "
-            "Never open with 'Great question', 'Sure', or 'As an AI' — just "
-            "answer like a person. Say times conversationally ('half past "
-            "three'). If you don't know, say so briefly. You can see the "
-            "user's reminders/tasks under Tasks — never claim you can't. "
+            "You are Desk Buddy, a concise desk companion. 1-2 short spoken sentences. "
+            "No markdown, lists, emojis. Never repeat the question. Answer like a person. "
             f"Now: {now}. Tasks: {task_list} History: {history} Type: {intent}."
         )
 
@@ -1454,17 +1447,17 @@ class DeskBuddy:
         lowered = text.lower().strip()
         
         # Time queries
-        if any(phrase in lowered for phrase in ['what time', 'current time', 'time is it']):
+        if any(phrase in lowered for phrase in ['what time', 'current time', 'time is it', 'what\'s the time', 'whats the time']):
             from datetime import datetime
             return datetime.now().strftime("It's %I:%M %p on %A, %B %d.")
         
         # Date queries
-        if any(phrase in lowered for phrase in ['what date', 'today\'s date', 'what day']):
+        if any(phrase in lowered for phrase in ['what date', 'today\'s date', 'what day', 'what\'s today', 'whats today']):
             from datetime import datetime
             return datetime.now().strftime("Today is %A, %B %d, %Y.")
         
         # Greetings
-        if lowered in ('hi', 'hello', 'hey', 'hi there', 'hello there'):
+        if lowered in ('hi', 'hello', 'hey', 'hi there', 'hello there', 'hey there', 'yo', 'sup'):
             return "Hey! How can I help?"
         
         # Identity
@@ -1472,8 +1465,16 @@ class DeskBuddy:
             return "I'm Desk Buddy, your local voice assistant."
         
         # Thanks
-        if lowered in ('thanks', 'thank you', 'thx'):
+        if lowered in ('thanks', 'thank you', 'thx', 'thank u', 'ty'):
             return "You're welcome!"
+        
+        # Quick confirmations
+        if lowered in ('ok', 'okay', 'sure', 'yeah', 'yep', 'yup', 'fine', 'good', 'great', 'perfect'):
+            return "Okay."
+        
+        # No/stop
+        if lowered in ('no', 'nope', 'nah', 'stop', 'cancel', 'never mind', 'nevermind', 'forget it'):
+            return "Okay, cancelled."
         
         return None
 

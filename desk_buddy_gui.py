@@ -2040,14 +2040,12 @@ class DeskBuddyGUI:
     def _show_chat(self) -> None:
         """Reveal the main chat window (idempotent).
 
-        When the chat appears, close the separate camera preview window but
-        keep the shared camera running in the background so the AI can still
-        see through it for on-demand searches and snapshots.
+        Keeps the camera preview window open so both UIs are visible.
         """
         if self._chat_open:
             return
         self._chat_open = True
-        self._close_preview_window()
+        # Keep camera preview window open - both UIs separate
         try:
             self.root.deiconify()
             self.root.lift()

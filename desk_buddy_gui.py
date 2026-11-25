@@ -2057,9 +2057,9 @@ class DeskBuddyGUI:
     def _auto_start_camera(self) -> None:
         if self._shutting_down:
             return
-        # Check both advanced.auto_open_camera and gui.show_camera_window
-        auto_open = self.settings["advanced"].get("auto_open_camera", False)
-        show_window = self.settings.get("gui", {}).get("show_camera_window", False)
+        # Read from config.yaml for gui settings
+        auto_open = config.get("gui", "auto_open_camera", False)
+        show_window = config.get("gui", "show_camera_window", False)
         
         # Always start camera service for background detection (continuous detection)
         if auto_open:

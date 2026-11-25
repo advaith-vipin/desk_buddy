@@ -183,7 +183,7 @@ personality:
 # When true, the camera preview window opens at startup.
 gui:
   show_camera_window: false
-  auto_open_camera: false
+  auto_open_camera: true
 
 # Face recognition (ArcFace) over the shared Pi camera feed.
 # Silent by design: no TTS, no sounds, no pop-ups.

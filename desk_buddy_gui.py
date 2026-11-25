@@ -369,8 +369,8 @@ class DeskBuddyGUI:
         # revealed once Aami or Aadi is recognised.
         self.root.withdraw()
 
-        # Requirement: the camera starts automatically at launch.
-        self.root.after(300, self._auto_start_camera)
+        # Start camera service immediately for best performance
+        self._auto_start_camera()
 
         self._append(
             "Desk Buddy: Ready. The camera starts automatically.\n"

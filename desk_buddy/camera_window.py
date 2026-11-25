@@ -228,7 +228,7 @@ class CameraWindow(tk.Toplevel):
             logger.debug(f"preview frame skipped: {e}")
 
         try:
-            self._preview_after_id = self.after(66, self._preview_tick)
+            self._preview_after_id = self.after(33, self._preview_tick)
         except tk.TclError:
             self._running = False  # window was destroyed
 

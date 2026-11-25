@@ -170,6 +170,12 @@ personality:
   silence: false             # silence all independent conversation
   max_remark_len: 60
 
+# Camera UI: set to false to run camera completely headless (background only)
+# When true, the camera preview window opens at startup.
+gui:
+  show_camera_window: false
+  auto_open_camera: false
+
 # Face recognition (ArcFace) over the shared Pi camera feed.
 # Silent by design: no TTS, no sounds, no pop-ups.
 face_recognition:

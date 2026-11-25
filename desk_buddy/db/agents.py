@@ -257,18 +257,29 @@ def fallback_update_changes(action: Optional[str], raw: str) -> Dict:
     if action != 'update':
         return {}
     
+    lowered = raw.lower().strip()
+    
+    def _fuzzy_match(query: str, candidates: list, threshold: float = 0.72) -> bool:
+        for cand in candidates:
+            if difflib.SequenceMatcher(None, query, cand).ratio() >= threshold:
+                return True
+        return False
+    
     # "do it again", "repeat that", "do that again", "try again",
     # "one more time", "again please" -> snooze the last reminder
-    if re.search(r'\b(do it again|repeat that|do that again|try again|one more time|again please)\b', raw, re.IGNORECASE):
+    repeat_phrases = ['do it again', 'repeat that', 'do that again', 'try again', 'one more time', 'again please', 'do again', 'repeat it', 'try it again']
+    if re.search(r'\b(do it again|repeat that|do that again|try again|one more time|again please)\b', lowered, re.IGNORECASE) or _fuzzy_match(lowered, repeat_phrases):
         return {'due_at': _shift_amount(10, 'minutes')}  # default 10 min snooze
     
     # "how about now", "what about now", "now then", "right now" -> set to now
-    if re.search(r'\b(how about now|what about now|now then|right now)\b', raw, re.IGNORECASE):
+    now_phrases = ['how about now', 'what about now', 'now then', 'right now', 'how bout now', 'what bout now']
+    if re.search(r'\b(how about now|what about now|now then|right now)\b', lowered, re.IGNORECASE) or _fuzzy_match(lowered, now_phrases):
         from datetime import datetime
         return {'due_at': datetime.now().isoformat()}
     
     # "reschedule again", "remind me again", "remind me later" -> snooze
-    if re.search(r'\b(reschedule|remind me) (again|later)\b', raw, re.IGNORECASE):
+    reschedule_phrases = ['reschedule again', 'remind me again', 'remind me later', 'reschedule it', 'remind again']
+    if re.search(r'\b(reschedule|remind me) (again|later)\b', lowered, re.IGNORECASE) or _fuzzy_match(lowered, reschedule_phrases):
         return {'due_at': _shift_amount(10, 'minutes')}
 
     m = re.search(r'\bto\b\s*(.+)$', raw)

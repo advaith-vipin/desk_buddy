@@ -2037,10 +2037,11 @@ class DeskBuddyGUI:
     def _auto_start_camera(self) -> None:
         if self._shutting_down:
             return
-        if self.settings["advanced"].get("auto_open_camera", True):
+        # Check both advanced.auto_open_camera and gui.show_camera_window
+        auto_open = self.settings["advanced"].get("auto_open_camera", False)
+        show_window = self.settings.get("gui", {}).get("show_camera_window", False)
+        if auto_open and show_window:
             if not self._face_recognition_enabled:
-                # Without face recognition nobody can trigger the chat, so
-                # keep the app reachable by showing it right away.
                 self._show_chat()
             self._open_camera_window()
         else:

@@ -1444,36 +1444,51 @@ class DeskBuddy:
 
     def _quick_response(self, text: str) -> Optional[str]:
         """Instant responses for common queries without LLM."""
+        import difflib
         lowered = text.lower().strip()
         
+        def _fuzzy_match(query: str, candidates: list, threshold: float = 0.75) -> bool:
+            """Check if query matches any candidate with fuzzy matching."""
+            for cand in candidates:
+                if difflib.SequenceMatcher(None, query, cand).ratio() >= threshold:
+                    return True
+            return False
+        
         # Time queries
-        if any(phrase in lowered for phrase in ['what time', 'current time', 'time is it', 'what\'s the time', 'whats the time']):
+        time_phrases = ['what time', 'current time', 'time is it', 'what\'s the time', 'whats the time', 'whats time', 'time now']
+        if any(phrase in lowered for phrase in time_phrases) or _fuzzy_match(lowered, time_phrases):
             from datetime import datetime
             return datetime.now().strftime("It's %I:%M %p on %A, %B %d.")
         
         # Date queries
-        if any(phrase in lowered for phrase in ['what date', 'today\'s date', 'what day', 'what\'s today', 'whats today']):
+        date_phrases = ['what date', 'today\'s date', 'what day', 'what\'s today', 'whats today', 'whats date', 'date today']
+        if any(phrase in lowered for phrase in date_phrases) or _fuzzy_match(lowered, date_phrases):
             from datetime import datetime
             return datetime.now().strftime("Today is %A, %B %d, %Y.")
         
         # Greetings
-        if lowered in ('hi', 'hello', 'hey', 'hi there', 'hello there', 'hey there', 'yo', 'sup'):
+        greeting_phrases = ['hi', 'hello', 'hey', 'hi there', 'hello there', 'hey there', 'yo', 'sup', 'hii', 'helo', 'heya']
+        if lowered in greeting_phrases or _fuzzy_match(lowered, greeting_phrases):
             return "Hey! How can I help?"
         
         # Identity
-        if 'who are you' in lowered or 'what are you' in lowered:
+        identity_phrases = ['who are you', 'what are you', 'who r u', 'whats this']
+        if any(phrase in lowered for phrase in identity_phrases):
             return "I'm Desk Buddy, your local voice assistant."
         
         # Thanks
-        if lowered in ('thanks', 'thank you', 'thx', 'thank u', 'ty'):
+        thanks_phrases = ['thanks', 'thank you', 'thx', 'thank u', 'ty', 'thnk u', 'thankyou']
+        if lowered in thanks_phrases or _fuzzy_match(lowered, thanks_phrases):
             return "You're welcome!"
         
         # Quick confirmations
-        if lowered in ('ok', 'okay', 'sure', 'yeah', 'yep', 'yup', 'fine', 'good', 'great', 'perfect'):
+        confirm_phrases = ['ok', 'okay', 'sure', 'yeah', 'yep', 'yup', 'fine', 'good', 'great', 'perfect', 'k', 'kk', 'alright']
+        if lowered in confirm_phrases or _fuzzy_match(lowered, confirm_phrases):
             return "Okay."
         
         # No/stop
-        if lowered in ('no', 'nope', 'nah', 'stop', 'cancel', 'never mind', 'nevermind', 'forget it'):
+        no_phrases = ['no', 'nope', 'nah', 'stop', 'cancel', 'never mind', 'nevermind', 'forget it', 'dont', "don't", 'no thanks']
+        if lowered in no_phrases or _fuzzy_match(lowered, no_phrases):
             return "Okay, cancelled."
         
         return None

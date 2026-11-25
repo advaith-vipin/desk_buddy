@@ -366,12 +366,8 @@ class DeskBuddyGUI:
         self.root.after(self.STATUS_INTERVAL_MS, self._update_status_bar)
 
         # Requirement: at launch only the camera is shown. The chat window is
-        # revealed once Aami or Aadi is recognised (or if the camera is
-        # configured not to open automatically, so the app is not invisible).
-        if self.settings["advanced"].get("auto_open_camera", True):
-            self.root.withdraw()
-        else:
-            self._chat_open = True
+        # revealed once Aami or Aadi is recognised.
+        self.root.withdraw()
 
         # Requirement: the camera starts automatically at launch.
         self.root.after(300, self._auto_start_camera)
@@ -2070,11 +2066,8 @@ class DeskBuddyGUI:
             camera_service().start()
         
         if auto_open and show_window:
-            if not self._face_recognition_enabled:
-                self._show_chat()
             self._open_camera_window()
-        else:
-            self._show_chat()
+        # Chat window stays hidden until Aadi/Aami is detected
 
     def _open_camera_window(self, compact: bool = False) -> None:
         """Create the preview window (idempotent) and start detection."""
@@ -2318,10 +2311,7 @@ class DeskBuddyGUI:
         self._set_detection_state(
             "standby" if self._object_detection_enabled else "off", ""
         )
-        if not self._shutting_down:
-            # Do not leave the app invisible if the camera is closed before
-            # anyone has been recognised.
-            self._show_chat()
+        # Chat window only opens when Aadi/Aami is detected (not on camera close)
         self._set_status("Camera off")
         self._refresh_status_now()
 

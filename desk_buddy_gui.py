@@ -216,6 +216,21 @@ class GuiCameraHost:
         return detections
 
 
+# Global GUI instance for tool access
+_gui_instance: Optional["DeskBuddyGUI"] = None
+
+
+def get_gui() -> Optional["DeskBuddyGUI"]:
+    """Get the global DeskBuddyGUI instance."""
+    return _gui_instance
+
+
+def set_gui(gui: Optional["DeskBuddyGUI"]) -> None:
+    """Set the global DeskBuddyGUI instance."""
+    global _gui_instance
+    _gui_instance = gui
+
+
 # ---------------------------------------------------------------------------
 # Main GUI
 # ---------------------------------------------------------------------------
@@ -358,6 +373,7 @@ class DeskBuddyGUI:
             "Try: Open Camera, Take Picture, or type a message.\n",
             "system",
         )
+        set_gui(self)
 
     # ------------------------------------------------------------------ vars
     def _create_variables(self) -> None:
@@ -3347,6 +3363,7 @@ class DeskBuddyGUI:
         if self._shutting_down:
             return
         self._shutting_down = True
+        set_gui(None)
         logger.info("GUI: shutting down")
 
         self._stop_requested = True

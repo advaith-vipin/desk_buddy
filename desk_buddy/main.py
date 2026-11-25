@@ -121,6 +121,20 @@ _KNOWN_COMMAND_PHRASES = [
     "what is the date today?",
 ]
 
+# Global buddy instance for tool access
+_buddy_instance: Optional["DeskBuddy"] = None
+
+
+def get_buddy() -> Optional["DeskBuddy"]:
+    """Get the global DeskBuddy instance."""
+    return _buddy_instance
+
+
+def set_buddy(buddy: Optional["DeskBuddy"]) -> None:
+    """Set the global DeskBuddy instance."""
+    global _buddy_instance
+    _buddy_instance = buddy
+
 
 class DeskBuddy:
     """Main Desk Buddy voice assistant."""
@@ -251,6 +265,7 @@ class DeskBuddy:
         self._start_continuous_detection()
 
         self._running = True
+        set_buddy(self)
         logger.info("Desk Buddy started. Say something!")
 
         # Main loop
@@ -272,6 +287,7 @@ class DeskBuddy:
         self._start_continuous_detection()
         
         self._running = True
+        set_buddy(self)
 
     def _init_components(self) -> None:
         """Initialize all components."""
@@ -1642,6 +1658,7 @@ class DeskBuddy:
         """Stop Desk Buddy."""
         logger.info("Stopping Desk Buddy...")
         self._running = False
+        set_buddy(None)
 
         # Stop continuous detection
         self._stop_continuous_detection()

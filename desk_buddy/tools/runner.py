@@ -187,6 +187,13 @@ class ToolRunner:
                 logger.warning("Camera tools unavailable: %s", exc)
                 camera_executor = None
         self.camera_executor = camera_executor
+        # Settings executor (always available)
+        try:
+            from desk_buddy.tools.settings_tools import SettingsToolExecutor
+            self.settings_executor = SettingsToolExecutor()
+        except Exception as exc:
+            logger.warning("Settings tools unavailable: %s", exc)
+            self.settings_executor = None
 
     def _tool_definitions(
         self, include_photos: bool, include_web: bool, include_camera: bool
@@ -211,6 +218,9 @@ class ToolRunner:
             add(self.executor.tool_definitions())
         if include_web and self.web_executor is not None:
             add(self.web_executor.tool_definitions())
+        # Settings tools always available
+        if self.settings_executor is not None:
+            add(self.settings_executor.tool_definitions())
         return tools
 
     def _execute_tool(
@@ -239,6 +249,9 @@ class ToolRunner:
             return self.executor.execute(
                 name, args, user_message=user_text, call_id=call_id
             )
+        # Settings tools always available
+        if self.settings_executor is not None and self.settings_executor.handles(name):
+            return self.settings_executor.execute(name, args)
         return {"ok": False, "error": f"Tool '{name}' is not available for this request."}
 
     @staticmethod

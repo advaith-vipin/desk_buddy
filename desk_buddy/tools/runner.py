@@ -11,10 +11,31 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 from desk_buddy.photos.tools import PhotoToolExecutor
+from desk_buddy.tools.car_tools import get_car_tools
+from desk_buddy.utils.config import config
 from desk_buddy.utils.logging import logger
+
+
+@dataclass(frozen=True)
+class ToolDefinition:
+    """Provider-neutral tool definition with optional local handler."""
+    name: str
+    description: str
+    parameters: Dict[str, Any]
+    handler: Optional[Callable[..., Dict[str, Any]]] = None
+
+    def to_openai(self) -> Dict[str, Any]:
+        return {
+            "type": "function",
+            "function": {
+                "name": self.name,
+                "description": self.description,
+                "parameters": self.parameters,
+            },
+        }
 
 
 @dataclass
@@ -187,6 +208,15 @@ class ToolRunner:
                 logger.warning("Camera tools unavailable: %s", exc)
                 camera_executor = None
         self.camera_executor = camera_executor
+        # Car executor (always available if enabled in config)
+        try:
+            if config.get("car", "enabled", True):
+                self.car_executor = get_car_tools()
+            else:
+                self.car_executor = None
+        except Exception as exc:
+            logger.warning("Car tools unavailable: %s", exc)
+            self.car_executor = None
         # Settings executor (always available)
         try:
             from desk_buddy.tools.settings_tools import SettingsToolExecutor
@@ -210,6 +240,9 @@ class ToolRunner:
                     seen.add(name)
                     tools.append(definition)
 
+        # Car tools first (safety priority)
+        if hasattr(self, 'car_executor') and self.car_executor is not None:
+            add(self.car_executor.tool_definitions())
         # Camera first: its open/close/status definitions carry detection
         # state, and duplicate names from the photo tool set are skipped.
         if include_camera and self.camera_executor is not None:
@@ -233,6 +266,11 @@ class ToolRunner:
         include_web: bool,
         include_camera: bool,
     ) -> Dict[str, Any]:
+        # Car tools always available (safety priority)
+        if hasattr(self, 'car_executor') and self.car_executor is not None and self.car_executor.handles(name):
+            return self.car_executor.execute(
+                name, args, user_message=user_text, call_id=call_id
+            )
         if (
             include_camera
             and self.camera_executor is not None

@@ -10,8 +10,8 @@ Pipeline::
     user text (reminder/task classification)
         │ Agent 1 — IntentAgent.extract()
         │   Figures out WHAT the user wants:
-        │   create it / remove or delete it / update it /
-        │   list them / mark it done, plus the details.
+        create it / remove or delete it / update it /
+        list them / mark it done, plus the details.
         ▼
     Intent(action, kind/title/due_at/repeat  OR  target/changes)
         │ Agent 2 — MatchAgent.execute()
@@ -22,6 +22,7 @@ Pipeline::
     spoken reply
 """
 
+import difflib
 import random
 import re
 from dataclasses import dataclass, field

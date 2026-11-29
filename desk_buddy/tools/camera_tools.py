@@ -1486,9 +1486,14 @@ class CameraToolExecutor:
     @staticmethod
     def _find_object_message(request: str,
                              best: Optional[dict], scene: dict) -> str:
-        """Plain-language result: just the object name and position."""
+        """Plain-language result: conversational format."""
         if not best:
-            return f"I don't see a {request} right now. Try moving it closer or improving the lighting."
+            msg = f"I can't see your {request} right now."
+            if scene.get("detail"):
+                msg += f" The view is {scene['detail']}."
+            else:
+                msg += " Try moving it closer or improving the lighting."
+            return msg
 
         label = str(best.get("label") or "object")
         score = float(best.get("score") or 0.0)
@@ -1497,13 +1502,26 @@ class CameraToolExecutor:
         position = best.get("position") or {}
         
         if score >= confident_at:
-            message = f"{label} found {position.get('description', 'in view')} ({percent}%)"
+            # Confident detection - use "I found your..." format
+            message = f"I found your {label}"
+            if position.get('description'):
+                message += f" {position['description']}"
+            message += f" ({percent}%)"
         else:
-            message = f"Possible {label} {position.get('description', 'in view')} ({percent}%)"
+            # Uncertain detection - use "might see" format
+            message = f"I might see your {label}"
+            if position.get('description'):
+                message += f" {position['description']}"
+            message += f" ({percent}%) but I can't be sure."
 
         count = int(best.get("same_category_count") or 1)
         if count > 1:
             message += f" ({count} total)"
+        
+        # Add scene quality warning if applicable
+        if scene.get("detail"):
+            message += f" Note: the view is {scene['detail']}."
+        
         return message
 
     # ---------------------------------------------------------- examine image

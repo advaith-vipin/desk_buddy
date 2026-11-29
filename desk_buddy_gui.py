@@ -3,13 +3,14 @@
 
 The GUI owns the user-facing camera workflow:
 
-* the camera preview starts automatically at launch and is the only window
+* the face window starts automatically at launch and is the only window
   shown at first;
+* the camera runs in the background for face recognition and object detection;
 * the Open/Close/Take Picture buttons and the LLM's camera commands all go
   through the same :class:`~desk_buddy.camera_service.CameraService`;
-* face recognition and object detection run only while the preview is open;
-* when Aami or Aadi is recognised, the chat window opens (the camera stays
-  open) and Desk Buddy says "Hi <name>" once per camera appearance.
+* face recognition and object detection run while the camera is active;
+* when Aami or Aadi is recognised, the chat window opens (the face stays
+  visible) and Desk Buddy says "Hi <name>" once per camera appearance.
 
 All slow work (camera open, model loading, STT/LLM/TTS, detection) happens on
 background threads.  Tkinter itself is only touched from the main thread, via
@@ -18,8 +19,12 @@ background threads.  Tkinter itself is only touched from the main thread, via
 
 from __future__ import annotations
 
-import json
 import os
+# Force X11 backend on Wayland for Tkinter compatibility
+os.environ.setdefault('GDK_BACKEND', 'x11')
+os.environ.setdefault('QT_QPA_PLATFORM', 'xcb')
+
+import json
 import queue
 import re
 import shutil
@@ -33,18 +38,31 @@ from typing import Any, Callable, Dict, List, Optional
 
 sys.path.insert(0, str(Path(__file__).parent))
 
+from desk_buddy.utils.config import PROJECT_ROOT, config
+
 import numpy as np
 from PIL import Image, ImageTk
 
+# Import face system based on config
+_face_mode = config.get("gui", "face_mode", "animated")
+if _face_mode == "robot":
+    from desk_buddy.robot_face import (
+        AnimatedFaceWindow, Emotion, get_face_window, start_face_window, stop_face_window,
+        get_face_for_voice_emotion, VOICE_TO_FACE_EMOTION_MAP
+    )
+else:
+    from desk_buddy.animated_face import (
+        AnimatedFaceWindow, Emotion, get_face_window, start_face_window, stop_face_window
+    )
+
+from desk_buddy.audio.emotion import VoiceEmotion
 from desk_buddy.audio.capture import AudioCapture
 from desk_buddy.camera_service import camera_service
-from desk_buddy.camera_window import CameraWindow
 from desk_buddy.llm.providers import get_provider_manager
 from desk_buddy.main import DeskBuddy
 from desk_buddy.models.manager import MODEL_YOLO26, get_model_manager
 from desk_buddy.photos.store import PhotoInfo, PhotoStorageError, get_photo_store
 from desk_buddy.photos.tools import DefaultPhotoAdapter
-from desk_buddy.utils.config import PROJECT_ROOT, config
 from desk_buddy.utils.logging import logger
 from desk_buddy.vision.face_recognition import FaceDetector
 from desk_buddy.vision.object_memory import (
@@ -269,11 +287,15 @@ class DeskBuddyGUI:
         self._stop_requested = False
         self._mic_active = False
         self._shutting_down = False
+        # Auto-start listening on startup (from config)
+        self._auto_start_listening = bool(
+            self.settings.get("gui", {}).get("auto_start_listening", True)
+        )
         # The main window is the chat; at launch it stays hidden so only the
-        # camera preview is visible. Recognition of Aami or Aadi reveals it.
+        # animated face is visible. Recognition of Aami or Aadi reveals it.
         self._chat_open = False
 
-        self._camera_window: Optional[CameraWindow] = None
+        self._face_window: Optional[AnimatedFaceWindow] = None
         self._camera_generation = 0
         self._face_detector: Optional[FaceDetector] = None
         self._object_detector = get_yolo_detector()
@@ -365,12 +387,12 @@ class DeskBuddyGUI:
         self._refresh_status_now()
         self.root.after(self.STATUS_INTERVAL_MS, self._update_status_bar)
 
-        # Requirement: at launch only the camera is shown. The chat window is
+        # Start face window BEFORE hiding main window (Toplevel needs visible parent)
+        self._auto_start_camera()
+
+        # Requirement: at launch only the face window is shown. The chat window is
         # revealed once Aami or Aadi is recognised.
         self.root.withdraw()
-
-        # Start camera service immediately for best performance
-        self._auto_start_camera()
 
         self._append(
             "Desk Buddy: Ready. The camera starts automatically.\n"
@@ -1022,7 +1044,7 @@ class DeskBuddyGUI:
     # --------------------------------------------------------------- status
     def _compute_status(self) -> Dict[str, str]:
         svc = camera_service()
-        window_alive = self._camera_window_alive()
+        window_alive = self._face_window_alive()
 
         if window_alive and svc.is_open:
             camera_text, camera_color = "Running", "#1b7f3b"
@@ -1184,8 +1206,8 @@ class DeskBuddyGUI:
                             )
                     else:
                         self.watch_status_var.set("Watch: idle")
-                    if self._camera_window_alive():
-                        win = self._camera_window
+                    if self._face_window_alive():
+                        win = self._face_window
                         if box is not None:
                             win.set_target_box(box, label)
                         else:
@@ -1198,6 +1220,11 @@ class DeskBuddyGUI:
     def _update_status_bar(self) -> None:
         if self._shutting_down:
             return
+        
+        # Monitor face window - if it died externally, trigger close callback
+        if self._face_window is not None and not self._face_window_alive():
+            self._ui_call(self._on_face_window_closed)
+        
         self._refresh_status_now()
         # Keep the Providers tab and gallery in sync with the real state
         # without hammering the filesystem or the network.
@@ -1739,12 +1766,35 @@ class DeskBuddyGUI:
         """DeskBuddy event callback (runs on a worker thread)."""
         self._ui_call(self._handle_buddy_event, event, payload)
 
+    def _mood_to_emotion(self, mood: str) -> Emotion:
+        """Map detected user mood to appropriate robot face emotion."""
+        mood_map = {
+            'excited': Emotion.EXCITED,
+            'happy': Emotion.HAPPY,
+            'sad': Emotion.SAD,
+            'frustrated': Emotion.ANGRY,
+            'worried': Emotion.WORRIED,
+            'curious': Emotion.CURIOUS,
+            'confused': Emotion.CONFUSED,
+            'grateful': Emotion.LOVE,
+            'bored': Emotion.BORED,
+            'neutral': Emotion.NEUTRAL,
+        }
+        return mood_map.get(mood, Emotion.NEUTRAL)
+
     def _handle_buddy_event(self, event: str, payload: Optional[str]) -> None:
         if event == "input":
             if self._streaming_reply:
                 self._finish_streamed_reply()
             if payload and payload.strip():
                 self._append(f"You: {payload.strip()}\n", "user")
+                # Detect user mood from their input and show appropriate face
+                if self.buddy is not None:
+                    user_mood = self.buddy._detect_user_mood(payload.strip())
+                    emotion = self._mood_to_emotion(user_mood)
+                    self._ui_call(lambda: self._face_window.set_emotion(emotion) if self._face_window else None)
+            # User is speaking - face listens
+            self._ui_call(lambda: self._face_window.set_listening(True) if self._face_window else None)
         elif event == "token":
             if payload:
                 self._append_token(payload)
@@ -1754,31 +1804,73 @@ class DeskBuddyGUI:
                 self._finish_streamed_reply()
             elif payload and payload.strip():
                 self._append(f"Desk Buddy: {payload.strip()}\n", "buddy")
+            # Done speaking - keep the response emotion on the face
+            self._ui_call(lambda: self._face_window.set_speaking(False) if self._face_window else None)
+            # Don't reset to neutral - keep the response emotion
+        elif event == "response_emotion":
+            # LLM determined its response emotion - update face to match
+            if payload and self._face_window:
+                try:
+                    response_emotion = VoiceEmotion(payload.lower())
+                    face_emotion = get_face_for_voice_emotion(response_emotion.value)
+                    self._ui_call(lambda: self._face_window.set_emotion(face_emotion) if self._face_window else None)
+                except ValueError:
+                    pass
         elif event == "listening":
             self._mic_active = True
             self._set_status("Listening...")
+            # Face looks attentive
+            self._ui_call(lambda: self._face_window.set_listening(True) if self._face_window else None)
+            self._ui_call(lambda: self._face_window.set_emotion(Emotion.LISTENING) if self._face_window else None)
         elif event == "transcribing":
             self._mic_active = False
             self._set_status("Transcribing...")
+            self._ui_call(lambda: self._face_window.set_emotion(Emotion.CURIOUS) if self._face_window else None)
         elif event == "thinking":
             self._mic_active = False
             self._set_status("Thinking...")
+            # Face shows thinking expression
+            self._ui_call(lambda: self._face_window.set_thinking(True) if self._face_window else None)
+            self._ui_call(lambda: self._face_window.set_emotion(Emotion.THINKING) if self._face_window else None)
         elif event == "sending_llm":
             self._mic_active = False
             self._set_status("Thinking...")
+            self._ui_call(lambda: self._face_window.set_thinking(True) if self._face_window else None)
+            self._ui_call(lambda: self._face_window.set_emotion(Emotion.THINKING) if self._face_window else None)
         elif event == "speaking":
             self._mic_active = False
             self._set_status("Speaking...")
+            # Face shows speaking animation but keeps its current emotion (response emotion)
+            self._ui_call(lambda: self._face_window.set_speaking(True) if self._face_window else None)
+            # Don't override emotion - keep response emotion while speaking
         elif event == "idle":
             self._mic_active = False
             if self._listening:
                 self._set_status("Listening...")
+                self._ui_call(lambda: self._face_window.set_listening(True) if self._face_window else None)
+                self._ui_call(lambda: self._face_window.set_emotion(Emotion.LISTENING) if self._face_window else None)
             else:
                 self._set_status("Ready")
+                # Keep current emotion (response emotion or user emotion) instead of resetting to neutral
+                self._ui_call(lambda: self._face_window.set_listening(False) if self._face_window else None)
+                self._ui_call(lambda: self._face_window.set_thinking(False) if self._face_window else None)
+                self._ui_call(lambda: self._face_window.set_speaking(False) if self._face_window else None)
+                # Don't reset emotion - let it persist until next interaction
         elif event == "error":
             self._mic_active = False
             self._set_status(f"Error: {payload or 'unknown error'}")
             self._append(f"Desk Buddy: {payload or 'An error occurred.'}\n", "error")
+            # Show confused/sad emotion on error
+            self._ui_call(lambda: self._face_window.set_emotion(Emotion.CONFUSED) if self._face_window else None)
+        elif event == "user_emotion":
+            # User's voice emotion detected - mirror it on the face
+            if payload and self._face_window:
+                try:
+                    voice_emotion = VoiceEmotion(payload.lower())
+                    face_emotion = get_face_for_voice_emotion(voice_emotion.value)
+                    self._ui_call(lambda: self._face_window.set_emotion(face_emotion) if self._face_window else None)
+                except ValueError:
+                    pass
         elif event == "provider_unavailable":
             self._mic_active = False
             buddy = self.buddy
@@ -1791,6 +1883,7 @@ class DeskBuddyGUI:
             self._set_status("AI providers unavailable — press Retry")
             if payload:
                 self._append(f"Desk Buddy: {payload}\n", "error")
+            self._ui_call(lambda: self._face_window.set_emotion(Emotion.SAD) if self._face_window else None)
 
     # --------------------------------------------------------------- buddy
     def _create_buddy(self) -> DeskBuddy:
@@ -1828,6 +1921,9 @@ class DeskBuddyGUI:
         finally:
             self._buddy_ready.set()
             self._ui_call(self._refresh_status_now)
+            # Auto-start listening if enabled in config
+            if self._auto_start_listening:
+                self._ui_call(self._start_listening)
 
     def _ensure_buddy_blocking(self, timeout: float = 30.0) -> Optional[DeskBuddy]:
         self._buddy_ready.wait(timeout)
@@ -1994,27 +2090,24 @@ class DeskBuddyGUI:
             self._set_status("Ready")
 
     # ------------------------------------------------------- camera control
-    def _camera_window_alive(self) -> bool:
-        window = self._camera_window
+    def _face_window_alive(self) -> bool:
+        window = self._face_window
         if window is None:
             return False
-        try:
-            return bool(window.winfo_exists())
-        except tk.TclError:
-            return False
+        return window.is_running()
 
     def _camera_status_dict(self) -> dict:
         svc = camera_service()
-        if self._camera_window_alive() and svc.is_open:
+        if self._face_window_alive() and svc.is_open:
             state = "running"
-        elif self._camera_window_alive() or svc.is_active:
+        elif self._face_window_alive() or svc.is_active:
             state = "starting" if not svc.last_error else "error"
         else:
             state = "closed"
         return {
             "state": state,
             "running": bool(svc.is_open),
-            "preview_open": self._camera_window_alive(),
+            "face_open": self._face_window_alive(),
             "detail": svc.last_error or "",
         }
 
@@ -2057,87 +2150,118 @@ class DeskBuddyGUI:
             return
         # Read from config.yaml for gui settings
         auto_open = config.get("gui", "auto_open_camera", False)
-        show_window = config.get("gui", "show_camera_window", False)
+        show_face = config.get("gui", "show_camera_window", False)
+        animated_face_enabled = config.get("gui", "animated_face_enabled", True)
+        face_mode = config.get("gui", "face_mode", "animated")
         
         # Always start camera service for background detection (continuous detection)
         if auto_open:
             camera_service().start()
         
-        if auto_open and show_window:
-            self._open_camera_window()
+        # Start face window if enabled
+        if auto_open and animated_face_enabled:
+            self._start_face_window(face_mode)
+            if show_face:
+                # Defer showing until event loop processes window creation
+                self.root.after(100, self._show_face)
         # Chat window stays hidden until Aadi/Aami is detected
 
-    def _open_camera_window(self, compact: bool = False) -> None:
-        """Create the preview window (idempotent) and start detection."""
+    def _start_face_window(self, face_mode: str) -> None:
+        """Start the face window at startup based on face_mode."""
         if self._shutting_down:
             return
-        if self._camera_window_alive():
-            try:
-                self._camera_window.lift()
-                self._camera_window.focus_force()
-            except tk.TclError:
-                pass
-            self._set_status("Camera is already open")
+        try:
+            if face_mode == "robot":
+                compact = config.get("gui", "robot_face_compact", True)
+            else:
+                compact = config.get("gui", "animated_face_compact", True)
+            self._face_window = start_face_window(self.root, compact=compact)
+            
+            # Initially hide it unless configured to show
+            show_face = config.get("gui", "show_camera_window", False)
+            if not show_face:
+                self._face_window.hide()
+            
+            # Start face detection since camera service is running
+            auto_open = config.get("gui", "auto_open_camera", False)
+            if auto_open and self._face_recognition_enabled:
+                self._start_face_detection()
+        except Exception as exc:
+            logger.error("Could not start face window: %s", exc)
+
+    def _show_face(self) -> None:
+        """Show the face window."""
+        if self._face_window is not None and self._face_window.is_running():
+            self._face_window.show()
+            self._set_status("Face window shown")
+
+    def _hide_face(self) -> None:
+        """Hide the face window."""
+        if self._face_window is not None and self._face_window.is_running():
+            self._face_window.hide()
+            self._set_status("Face window hidden")
+
+    def _open_camera_window(self, compact: bool = False) -> None:
+        """Show the face window and start camera/detection."""
+        if self._shutting_down:
+            return
+        if self._face_window is not None and self._face_window.is_running():
+            # Face window is already running, just show it
+            self._show_face()
+            if compact != self._face_window.compact:
+                self._face_window.set_compact(compact)
+            self._set_status("Face window is already open")
             return
 
-        self._camera_window = None
         self._camera_generation += 1
         self._reset_greeting_state()
         try:
-            window = CameraWindow(
-                self.root,
-                on_close=self._on_camera_window_closed,
-                on_take_picture=self._take_picture,
-                on_detection_toggle=self._on_camera_detection_toggle,
-                detection_enabled=self._object_detection_enabled,
-                # A transient window is hidden by the window manager while
-                # the main window is withdrawn, so only mark the preview as
-                # transient once the chat is visible.
-                transient=self._chat_open,
-                compact=compact,
-            )
+            face_mode = config.get("gui", "face_mode", "animated")
+            if face_mode == "robot":
+                cfg_compact = config.get("gui", "robot_face_compact", True)
+            else:
+                cfg_compact = config.get("gui", "animated_face_compact", True)
+            self._face_window = start_face_window(self.root, compact=cfg_compact)
         except Exception as exc:
-            logger.error("Could not open camera window: %s", exc)
+            logger.error("Could not start face window: %s", exc)
             self._show_chat()
-            self._set_status(f"Camera error: {exc}")
-            self._append(f"Desk Buddy: Camera error: {exc}\n", "error")
+            self._set_status(f"Face window error: {exc}")
+            self._append(f"Desk Buddy: Face window error: {exc}\n", "error")
             return
 
-        self._camera_window = window
-        self._set_status("Camera starting...")
+        self._set_status("Face window starting...")
         self._start_face_detection()
         self._refresh_status_now()
 
-    def _close_preview_window(self) -> None:
-        """Close only the separate camera preview window.
+    def _close_face_window(self) -> None:
+        """Hide the face window.
 
         The shared camera keeps running in the background so the AI can still
         see through it (on-demand searches and snapshots still work). Only the
-        preview overlay is removed.
+        face overlay is removed.
         """
-        window = self._camera_window
-        if window is None or not self._camera_window_alive():
-            self._camera_window = None
+        window = self._face_window
+        if window is None or not window.is_running():
+            self._face_window = None
             return
         try:
-            window.stop()
+            window.hide()
         except Exception as exc:
-            logger.debug(f"Preview close failed: {exc}")
-        self._camera_window = None
-        self._set_status("Camera preview closed (camera still running)")
+            logger.debug(f"Face hide failed: {exc}")
+        self._set_status("Face window hidden (camera still running)")
 
     def _close_camera(self) -> None:
-        """Close the preview and release the shared camera."""
-        window = self._camera_window
-        if window is None or not self._camera_window_alive():
-            self._camera_window = None
+        """Close the face window and release the shared camera."""
+        window = self._face_window
+        if window is None or not window.is_running():
+            self._face_window = None
             self._set_status("Camera is already closed")
             return
         try:
             window.stop()
         except Exception as exc:
-            logger.debug("Error closing camera window: %s", exc)
-            self._on_camera_window_closed()
+            logger.debug("Error closing face window: %s", exc)
+        self._on_face_window_closed()
         self._set_status("Camera closed")
 
     # ---------------------------------------------------------------- cancel
@@ -2163,8 +2287,8 @@ class DeskBuddyGUI:
             return
         self.cancel_btn.config(state=tk.DISABLED)
         self.current_search_var.set("Search: idle")
-        window = self._camera_window
-        if self._camera_window_alive():
+        window = self._face_window
+        if self._face_window_alive():
             try:
                 window.clear_target_box()
             except Exception:
@@ -2291,13 +2415,16 @@ class DeskBuddyGUI:
         from tkinter import messagebox
         return bool(messagebox.askyesno(title, message, parent=self.root))
 
-    def _on_camera_window_closed(self) -> None:
-        """CameraWindow close callback (runs on the Tk main thread)."""
-        self._camera_window = None
+    def _on_face_window_closed(self) -> None:
+        """Called when the face window actually terminates (runs on the Tk main thread).
+
+        This happens when the window is destroyed, not when it's hidden.
+        """
+        self._face_window = None
         self._camera_generation += 1
         generation = self._camera_generation
         detector = self._face_detector
-        # A new detector instance is created next time the camera opens; the
+        # A new detector instance is created next time the face opens; the
         # old one is stopped in the teardown thread so its model load cannot
         # race with a fresh start.
         self._face_detector = None
@@ -2309,8 +2436,8 @@ class DeskBuddyGUI:
         self._set_detection_state(
             "standby" if self._object_detection_enabled else "off", ""
         )
-        # Chat window only opens when Aadi/Aami is detected (not on camera close)
-        self._set_status("Camera off")
+        # Chat window only opens when Aadi/Aami is detected (not on face close)
+        self._set_status("Face window ended")
         self._refresh_status_now()
 
         def teardown() -> None:
@@ -2324,14 +2451,14 @@ class DeskBuddyGUI:
                 pass
 
         threading.Thread(
-            target=teardown, name="gui-camera-teardown", daemon=True
+            target=teardown, name="gui-face-teardown", daemon=True
         ).start()
 
     # ------------------------------------------------------- face detection
     def _start_face_detection(self) -> None:
         if not self._face_recognition_enabled:
             return
-        if not self._camera_window_alive():
+        if not self._face_window_alive():
             return
         detector = self._face_detector
         if detector is not None and detector.is_running:
@@ -2365,7 +2492,7 @@ class DeskBuddyGUI:
         faces = list(faces or [])
         with self._state_lock:
             self._last_faces = faces
-        window = self._camera_window
+        window = self._face_window
         if window is not None:
             try:
                 self._ui_call(window.set_faces, faces)
@@ -2376,7 +2503,7 @@ class DeskBuddyGUI:
             return
         # The camera may have been closed between the detector's frame read
         # and this callback; never greet or reopen anything after a close.
-        if self._camera_window is None:
+        if self._face_window is None:
             return
 
         # Only the two known people count as a detection. Unknown faces never
@@ -2391,8 +2518,11 @@ class DeskBuddyGUI:
             return
 
         # Requirement: the chat opens when Aami or Aadi is detected. The
-        # camera window stays open; only the main window is revealed.
+        # face window stays visible; only the main window is revealed.
         self._ui_call(self._show_chat)
+
+        # Show happy emotion on face when known person detected
+        self._ui_call(lambda: self._face_window.set_emotion(Emotion.HAPPY) if self._face_window else None)
 
         if not self._greeting_enabled:
             return
@@ -2472,16 +2602,16 @@ class DeskBuddyGUI:
             return
         lease = None
         while not self._shutting_down:
-            window = self._camera_window
+            face_window_alive = self._face_window_alive()
             active = bool(
                 self._object_detection_enabled
-                and window is not None
+                and face_window_alive
                 and camera_service().is_open
             )
 
             if active and lease is None:
                 self._set_detection_state("loading", "")
-                self._publish_detection(window, [], "loading")
+                self._publish_detection([], "loading")
                 try:
                     lease = get_model_manager().acquire(
                         MODEL_YOLO26, "live camera detection"
@@ -2491,14 +2621,14 @@ class DeskBuddyGUI:
                     with self._state_lock:
                         self._object_lease = None
                     self._set_detection_state("error", str(exc))
-                    self._publish_detection(window, [], "error")
+                    self._publish_detection([], "error")
                     # The manager has its own failure cooldown; do not spin.
                     self._sleep_while_active(5.0)
                     continue
 
                 # Detection may have been switched off, the preview closed or
                 # shutdown may have started while the model was loading.
-                if self._shutting_down or not self._detection_is_active(window):
+                if self._shutting_down or not self._detection_is_active():
                     with self._state_lock:
                         self._object_lease = None
                     try:
@@ -2512,7 +2642,7 @@ class DeskBuddyGUI:
                         "off" if disabled else "standby", ""
                     )
                     self._publish_detection(
-                        window, [], "off" if disabled else "standby"
+                        [], "off" if disabled else "standby"
                     )
                     continue
 
@@ -2533,7 +2663,7 @@ class DeskBuddyGUI:
                     "off" if disabled else "standby", ""
                 )
                 self._publish_detection(
-                    window, [], "off" if disabled else "standby"
+                    [], "off" if disabled else "standby"
                 )
 
             if active:
@@ -2577,11 +2707,10 @@ class DeskBuddyGUI:
             except Exception:
                 pass
 
-    def _detection_is_active(self, window: Optional[CameraWindow]) -> bool:
+    def _detection_is_active(self) -> bool:
         return bool(
             self._object_detection_enabled
-            and window is not None
-            and window is self._camera_window
+            and self._face_window_alive()
             and camera_service().is_open
         )
 
@@ -2601,40 +2730,12 @@ class DeskBuddyGUI:
 
     def _publish_detection(
         self,
-        window: Optional[CameraWindow],
         detections: List[dict],
         state: str,
         inference_ms: Optional[float] = None,
     ) -> None:
-        if window is None:
-            return
-        detector = self._object_detector
-        labels: List[str] = []
-        for det in detections:
-            name = det.get("label")
-            if name and name not in labels:
-                labels.append(str(name))
-        inference = (
-            float(inference_ms)
-            if inference_ms is not None else float(detector.last_inference_ms)
-        )
-        payload = {
-            "ok": state in ("running", "loading"),
-            "state": state,
-            "error": self._detection_error,
-            "model": YOLO_DISPLAY_NAME,
-            "model_loaded": bool(detector and detector.is_loaded),
-            "detections": list(detections),
-            "consensus": ", ".join(labels[:6]),
-            "labels": labels,
-            "object_count": len(detections),
-            "fps": 0.0 if state != "running" else self._detection_fps,
-            "inference_ms": round(inference, 1),
-        }
-        try:
-            self._ui_call(window.set_detection, payload)
-        except Exception:
-            pass
+        # No preview process to update; detection state is tracked for camera tools
+        pass
 
     def _latest_detections(self) -> List[dict]:
         with self._state_lock:
@@ -2816,7 +2917,7 @@ class DeskBuddyGUI:
 
     def _take_picture(self) -> None:
         """Capture the current frame into ``captured_photos``."""
-        if not self._camera_window_alive() or not camera_service().is_open:
+        if not camera_service().is_open:
             self._append(
                 "Desk Buddy: Camera is not running yet — opening it now.\n",
                 "system",
@@ -2829,7 +2930,7 @@ class DeskBuddyGUI:
     def _take_picture_retry(self, attempt: int) -> None:
         if self._shutting_down:
             return
-        if self._camera_window_alive() and camera_service().is_open:
+        if camera_service().is_open:
             self._capture_now()
             return
         if attempt >= 5:
@@ -2875,7 +2976,7 @@ class DeskBuddyGUI:
 
         # Make sure the preview/service is running.  The actual save happens
         # here on the worker thread, never on the Tk thread.
-        if not self._camera_window_alive():
+        if not camera_service().is_open:
             self._ui_call(self._open_camera_window)
         if not camera_service().is_open:
             camera_service().start()
@@ -2990,7 +3091,13 @@ class DeskBuddyGUI:
         re.IGNORECASE,
     )
     _SEE_RE = re.compile(
-        r"\b(what|who)\b.*\b(see|seeing|looking\s+at)\b", re.IGNORECASE
+        r"\b(what|who|tell|identify)\b.*\b(see|seeing|looking\s+at|spot|notice|detect|find|identify|object|item)\b", re.IGNORECASE
+    )
+    _SCENE_RE = re.compile(
+        r"\b(what|describe|tell|show).*\b(scene|view|area|desk|room|nearby|around|in\s+front|near\s+me|here|on\s+my\s+desk)\b", re.IGNORECASE
+    )
+    _SCAN_RE = re.compile(
+        r"\b(scan|check|look|observe|examine|inspect)\b.*\b(around|desk|area|room|here|what|near)\b", re.IGNORECASE
     )
 
     def _camera_command_from_text(self, text: str) -> Optional[str]:
@@ -3027,15 +3134,26 @@ class DeskBuddyGUI:
             return "Opening the save dialog."
         if (
             self._SEE_RE.search(lowered)
+            or self._SCENE_RE.search(lowered)
+            or self._SCAN_RE.search(lowered)
             or "what's in front" in lowered
             or "what is in front" in lowered
             or "describe the scene" in lowered
+            or "what can you see" in lowered
+            or "what do you see" in lowered
+            or "what's on my desk" in lowered
+            or "what is on my desk" in lowered
+            or "what's here" in lowered
+            or "what is here" in lowered
+            or "identify" in lowered
+            or "what object" in lowered
+            or "what item" in lowered
         ):
             return self._describe_scene()
         return None
 
     def _describe_scene(self) -> str:
-        if not self._camera_window_alive() or not camera_service().is_open:
+        if not camera_service().is_open:
             return (
                 "The camera is off right now. Say 'open camera' or press "
                 "Open Camera."
@@ -3170,7 +3288,7 @@ class DeskBuddyGUI:
                 detector.set_threshold(float(self.var_detection_threshold.get()))
             except (tk.TclError, ValueError):
                 pass
-        window = self._camera_window
+        window = self._face_window
         if window is not None:
             try:
                 window.set_detection_enabled(self._object_detection_enabled)
@@ -3237,7 +3355,7 @@ class DeskBuddyGUI:
             "face_recognition", "enabled", self._face_recognition_enabled
         )
         if self._face_recognition_enabled:
-            if self._camera_window_alive():
+            if self._face_window_alive():
                 self._start_face_detection()
                 self._set_status("Face detection enabled")
             else:
@@ -3253,7 +3371,7 @@ class DeskBuddyGUI:
         config.set(
             "vision", "detection_enabled", self._object_detection_enabled
         )
-        window = self._camera_window
+        window = self._face_window
         if window is not None:
             try:
                 window.set_detection_enabled(self._object_detection_enabled)
@@ -3376,11 +3494,11 @@ class DeskBuddyGUI:
             except Exception:
                 pass
 
-        window = self._camera_window
-        self._camera_window = None
-        if window is not None:
+        face_window = self._face_window
+        self._face_window = None
+        if face_window is not None:
             try:
-                window.stop()
+                face_window.stop()
             except Exception:
                 pass
 

@@ -71,7 +71,7 @@ tts:
   model_path: "./models/piper/en_US-amy-medium.onnx"
   config_path: "./models/piper/en_US-amy-medium.onnx.json"
   speaker_id: 0
-  length_scale: 0.97
+  length_scale: 1.0
   noise_scale: 0.667
   noise_w: 0.8
   # Fallback voice if the main one is missing (warm male).
@@ -116,10 +116,15 @@ vision:
   camera_index: 0
   frame_width: 640
   frame_height: 480
+  # Camera capture rate (FPS) - frames are captured at this rate but only the
+  # newest frame is kept (1-frame queue, discard old frames).
+  camera_fps: 15
   detector: "yolo26n"
   # YOLO26n model, downloaded once into yolo26n_model_path on first use.
   yolo26n_model_name: "yolo26n.pt"
   yolo26n_model_path: "./models/yolo26n"
+  # YOLO26n inference image size (320 for speed, 416 for accuracy if needed)
+  yolo26n_img_size: 320
   yolo_score_threshold: 0.25
   # At or above this score the assistant says "I found ..."; below it, it
   # reports the result as uncertain instead of making a confident claim.
@@ -133,7 +138,9 @@ vision:
   min_scene_sharpness: 15
   num_threads: 2
   detection_enabled: true
-  detection_interval_sec: 0.3
+  # Continuous detection interval (seconds) when camera is open and detection enabled.
+  # 0.33s = ~3 FPS, 0.5s = 2 FPS. Only runs when actively searching/tracking.
+  detection_interval_sec: 0.33
   # "Can you find my phone?" searches this many newer frames.
   search_attempts: 3
   search_retry_sec: 0.6
@@ -167,6 +174,31 @@ photos:
   confirmation_ttl_sec: 120
   confirm_delete_threshold: 2
 
+# Independent AI personality: DISABLED
+personality:
+  enabled: false
+  proactive: false
+  ask_about_unknown: false
+  cooldown_sec: 45
+  silence: true
+  max_remark_len: 60
+
+# Camera UI: set to false to run camera completely headless (background only)
+# When true, the animated face window opens at startup.
+gui:
+  show_camera_window: true
+  auto_open_camera: true
+  auto_start_listening: true
+  # Face display mode: "animated" (blue square eyes) or "robot" (text faces)
+  face_mode: "robot"
+  # Animated face settings (used when face_mode: animated)
+  animated_face_enabled: true
+  animated_face_compact: true
+  animated_face_fps: 30
+  # Robot face settings (used when face_mode: robot)
+  robot_face_compact: true
+  robot_face_font_size: 72
+
 # Independent AI personality: Desk Buddy may start conversations about things
 # it sees, ask about unfamiliar objects, and suggest guesses. Controls let you
 # enable/disable/silence independent chatter and set a cooldown between
@@ -179,11 +211,13 @@ personality:
   silence: false             # silence all independent conversation
   max_remark_len: 60
 
-# Camera UI: set to false to run camera completely headless (background only)
-# When true, the camera preview window opens at startup.
-gui:
-  show_camera_window: true
-  auto_open_camera: true
+# Car control (Arduino via serial)
+car:
+  enabled: true
+  serial_port: ""  # empty = auto-detect
+  baud_rate: 9600
+  max_movement_time_ms: 5000  # safety timeout
+  reconnect_interval_sec: 5
 
 # Face recognition (ArcFace) over the shared Pi camera feed.
 # Silent by design: no TTS, no sounds, no pop-ups.
@@ -192,7 +226,10 @@ face_recognition:
   threshold: 0.25
   margin: 0.02
   history_len: 5
-  interval_sec: 0.5
+  # Face detection runs at 5 FPS (0.2s interval)
+  interval_sec: 0.2
+  # Face recognition runs at 2 FPS (0.5s interval) but ONLY when a face is detected
+  recognition_interval_sec: 0.5
   detection_downscale: true
   use_vision_tiebreaker: false
   vision_tiebreaker_gap: 0.10

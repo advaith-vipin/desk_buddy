@@ -154,6 +154,7 @@ def test_five_camera_tools_are_exposed_to_every_provider():
         "cancel_learn_object",
         "delete_learned_object",
         "list_learned_objects",
+        "watch_objects_in_camera",
     }
     assert set(definitions) == expected
     for definition in definitions.values():
@@ -569,3 +570,90 @@ def test_find_rejects_vague_attribute_requests(fake_manager):
 
     assert result["ok"] is False
     assert "wasn't sure which object" in result["error"].lower()
+
+
+def test_watch_starts_and_returns_watching(fake_manager):
+    host = FakeHost(frame=np.zeros((480, 640, 3), dtype=np.uint8))
+    executor = CameraToolExecutor(host)
+    executor._detector = FakeDetector([])
+
+    result = executor.execute("watch_objects_in_camera",
+                              {"object": "phone"})
+
+    assert result["ok"] is True
+    assert result["watching"] is True
+    assert result["target"] == "phone"
+    assert executor._watch_active is True
+    assert executor._watch_target == "phone"
+
+    # Clean up
+    executor.clear_watch()
+
+
+def test_watch_cancel_stops_watch(fake_manager):
+    host = FakeHost(frame=np.zeros((480, 640, 3), dtype=np.uint8))
+    executor = CameraToolExecutor(host)
+    executor._detector = FakeDetector([])
+
+    result = executor.execute("watch_objects_in_camera",
+                              {"object": "phone"})
+    assert result["ok"] is True
+    assert executor._watch_active is True
+
+    cancel = executor.execute("cancel_operation", {})
+    assert cancel["ok"] is True
+    assert cancel["cancelled"] is True
+    assert executor._watch_active is False
+
+
+def test_watch_allowed_after_find_completes(fake_manager):
+    host = FakeHost(frame=np.zeros((480, 640, 3), dtype=np.uint8))
+    executor = CameraToolExecutor(host)
+    executor._detector = FakeDetector([])
+
+    # Run a find operation (completes synchronously)
+    executor.execute("find_objects_in_camera",
+                     {"object": "phone", "attempts": 1})
+
+    # Watch should be allowed after find completes
+    result = executor.execute("watch_objects_in_camera",
+                              {"object": "battery"})
+    assert result["ok"] is True
+    assert result["watching"] is True
+
+
+def test_watch_detects_object_and_reports_found(fake_manager):
+    host = FakeHost(frame=np.zeros((480, 640, 3), dtype=np.uint8))
+    executor = CameraToolExecutor(host)
+    executor._detector = FakeDetector([
+        {"label": "cell phone", "score": 0.8, "box": [0.6, 0.3, 0.8, 0.55]}
+    ])
+
+    result = executor.execute("watch_objects_in_camera",
+                              {"object": "phone"})
+    assert result["ok"] is True
+
+    # Give the watch loop time to run
+    import time
+    time.sleep(1.0)
+
+    state = executor.get_watch_state()
+    assert state["found"] is True
+    assert state["label"] == "cell phone"
+    assert state["box"] is not None
+
+    # Clean up
+    executor.clear_watch()
+
+
+def test_watch_corrects_typos(fake_manager):
+    host = FakeHost(frame=np.zeros((480, 640, 3), dtype=np.uint8))
+    executor = CameraToolExecutor(host)
+    executor._detector = FakeDetector([])
+
+    result = executor.execute("watch_objects_in_camera",
+                              {"object": "battrey"})
+    assert result["ok"] is True
+    assert result["target"] == "battery"
+
+    executor.clear_watch()

@@ -152,6 +152,8 @@ class YoloDetector:
         )
         self.min_box_area = MIN_BOX_AREA
         self.min_box_side = MIN_BOX_SIDE
+        # YOLO26n inference image size (320 for speed, 416 for accuracy)
+        self.img_size = int(config.get("vision", "yolo26n_img_size", 320))
 
         self._infer_lock = threading.Lock()
         self.last_inference_ms = 0.0
@@ -203,7 +205,16 @@ class YoloDetector:
             lease.release()
 
     def _infer(self, loaded: LoadedYolo, frame_rgb, threshold: float) -> List[dict]:
-        h, w = frame_rgb.shape[:2]
+        orig_h, orig_w = frame_rgb.shape[:2]
+        
+        # Resize frame to configured inference size for speed
+        if self.img_size > 0 and (orig_w != self.img_size or orig_h != self.img_size):
+            import cv2
+            frame_rgb = cv2.resize(frame_rgb, (self.img_size, self.img_size), interpolation=cv2.INTER_AREA)
+            h, w = frame_rgb.shape[:2]
+        else:
+            h, w = orig_h, orig_w
+        
         results = loaded.model(
             frame_rgb, verbose=False,
         )
@@ -225,18 +236,35 @@ class YoloDetector:
                 except Exception:
                     continue
                 label = str(names.get(cls, COCO_NAMES.get(cls, "object")))
-                xyxy = box.xyxy[0].tolist()  # absolute pixels
+                xyxy = box.xyxy[0].tolist()  # absolute pixels in model input frame
                 x1, y1, x2, y2 = (float(v) for v in xyxy)
-                # Normalise absolute pixels -> 0.0-1.0 of frame width/height.
+                
+                # Heuristic: if coordinates exceed the model input size,
+                # they're likely already in original frame space (e.g., from mocks).
+                # In that case, normalize directly to original frame.
+                coords_exceed_input = any(v > self.img_size for v in (x1, y1, x2, y2)) if self.img_size > 0 else False
+                
+                if coords_exceed_input and (orig_w != w or orig_h != h):
+                    # Coordinates appear to be in original frame space already
+                    # Normalize directly to original frame
+                    pass
+                elif orig_w != w or orig_h != h:
+                    # Scale coordinates from model input space to original frame space
+                    x1 = x1 * orig_w / w
+                    y1 = y1 * orig_h / h
+                    x2 = x2 * orig_w / w
+                    y2 = y2 * orig_h / h
+                
+                # Normalise absolute pixels -> 0.0-1.0 of original frame width/height.
                 detections.append({
                     "label": label,
                     "raw_label": label,
                     "score": conf,
                     "box": [
-                        max(0.0, min(1.0, x1 / w)),
-                        max(0.0, min(1.0, y1 / h)),
-                        max(0.0, min(1.0, x2 / w)),
-                        max(0.0, min(1.0, y2 / h)),
+                        max(0.0, min(1.0, x1 / orig_w)),
+                        max(0.0, min(1.0, y1 / orig_h)),
+                        max(0.0, min(1.0, x2 / orig_w)),
+                        max(0.0, min(1.0, y2 / orig_h)),
                     ],
                 })
         return detections

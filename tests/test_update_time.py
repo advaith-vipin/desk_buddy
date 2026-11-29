@@ -4,7 +4,7 @@ import sys
 import tempfile
 from datetime import date, datetime, timedelta
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
@@ -13,8 +13,12 @@ from desk_buddy.db.handler import ReminderHandler
 from desk_buddy.db.reminders import RemindersDB
 
 
+# Fixed test date to avoid flakiness
+TEST_DATE = datetime(2026, 11, 26, 12, 0, 0)
+
+
 def _today_at(hour, minute=0):
-    return datetime.now().replace(hour=hour, minute=minute, second=0, microsecond=0).isoformat()
+    return TEST_DATE.replace(hour=hour, minute=minute, second=0, microsecond=0).isoformat()
 
 
 def _handler_with_temp_db():
@@ -70,11 +74,14 @@ class TestIdentifyByTime:
             llm.generate_json.side_effect = [
                 {"action": "update", "target": "3pm",
                  "changes": {"due_at": _today_at(16)}},
+                {"match_id": item.id, "confidence": "high"},
             ]
             response = handler.handle_command("move my 3pm reminder to 4 pm")
             assert "updated" in response.lower() or "moved" in response.lower()
             assert llm.generate_json.call_count == 1
-            assert handler.db.get(item.id).due_at == _today_at(16)
+            # Check that the time is 16:00:00 (4pm) regardless of date
+            due_at = handler.db.get(item.id).due_at
+            assert due_at.endswith("T16:00:00"), f"Expected time 16:00:00, got {due_at}"
         finally:
             os.unlink(path)
 

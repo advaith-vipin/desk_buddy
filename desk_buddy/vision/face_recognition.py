@@ -49,7 +49,10 @@ _REFERENCE_LOAD_LOCK = threading.Lock()
 
 _THRESHOLD = float(config.get("face_recognition", "threshold", 0.25))
 _MARGIN = float(config.get("face_recognition", "margin", 0.02))
-_INTERVAL_SEC = max(0.05, float(config.get("face_recognition", "interval_sec", 0.5)))
+# Face detection interval (5 FPS = 0.2s)
+_INTERVAL_SEC = max(0.05, float(config.get("face_recognition", "interval_sec", 0.2)))
+# Face recognition interval (2 FPS = 0.5s) - only runs when face detected
+_RECOGNITION_INTERVAL_SEC = max(0.05, float(config.get("face_recognition", "recognition_interval_sec", 0.5)))
 _HISTORY_LEN = int(config.get("face_recognition", "history_len", 5))
 
 
@@ -292,9 +295,15 @@ class FaceDetector:
         self.threshold = float(cfg.get("threshold", _THRESHOLD))
         self.margin = float(cfg.get("margin", _MARGIN))
         self.history_len = max(1, int(cfg.get("history_len", _HISTORY_LEN)))
+        # Face detection runs at this interval (5 FPS = 0.2s)
         self.interval_sec = max(0.05, float(cfg.get("interval_sec", _INTERVAL_SEC)))
+        # Face recognition (expensive ArcFace) runs at this interval (2 FPS = 0.5s)
+        # but ONLY when a face is detected
+        self.recognition_interval_sec = max(0.05, float(cfg.get("recognition_interval_sec", _RECOGNITION_INTERVAL_SEC)))
 
         self._history: list[tuple[str, float, float]] = []
+        self._last_recognition_time = 0.0
+        self._last_face_box = None
 
     def start(self) -> None:
         if self._running:
@@ -348,15 +357,19 @@ class FaceDetector:
         self.svc.start()
         while self._running and token == self._run_token:
             t0 = time.monotonic()
-            if self.svc.is_open:
-                frame = self.svc.get_frame()
-                if frame is not None:
-                    faces = self._recognize_once(frame)
-                    if self.on_faces is not None:
-                        try:
-                            self.on_faces(faces)
-                        except Exception as e:
-                            logger.debug("Face callback failed: %s", e)
+            try:
+                if self.svc.is_open:
+                    frame = self.svc.get_frame()
+                    if frame is not None:
+                        faces = self._detect_and_recognize(frame)
+                        if self.on_faces is not None:
+                            try:
+                                self.on_faces(faces)
+                            except Exception as e:
+                                logger.debug("Face callback failed: %s", e)
+            except Exception as e:
+                logger.error("FaceDetector loop error: %s", e)
+                # Don't exit - keep running, just skip this frame
             elapsed = time.monotonic() - t0
             deadline = time.monotonic() + max(0.0, self.interval_sec - elapsed)
             while (
@@ -367,23 +380,79 @@ class FaceDetector:
                 time.sleep(0.02)
         self._release_model()
 
-    def _release_model(self) -> None:
-        lease = self._model_lease
-        self._model_lease = None
-        if lease is not None:
-            try:
-                lease.release()
-            except Exception:
-                pass
+    def _detect_and_recognize(self, frame) -> List[dict]:
+        """Detect face (fast Haar cascade) every frame, recognize (slow ArcFace) at lower rate."""
+        # Quick face detection using Haar cascade (very fast)
+        face_box = self._detect_face_haar(frame)
+        
+        now = time.monotonic()
+        should_recognize = False
+        
+        if face_box is not None:
+            # Face detected - check if we should run recognition
+            time_since_recognition = now - self._last_recognition_time
+            if time_since_recognition >= self.recognition_interval_sec:
+                should_recognize = True
+                self._last_recognition_time = now
+                self._last_face_box = face_box
+            elif self._last_face_box is not None:
+                # Use last known face box for display
+                face_box = self._last_face_box
+        
+        if should_recognize and face_box is not None:
+            # Run full recognition (ArcFace embedding + comparison)
+            return self._recognize_once(frame, face_box)
+        elif face_box is not None:
+            # Face detected but not time for recognition yet - return box with "Scanning" label
+            h, w = frame.shape[:2]
+            x, y, fw, fh = face_box
+            box = [x / w, y / h, (x + fw) / w, (y + fh) / h]
+            return [{"box": box, "label": "Scanning", "score": 0.0, "confident": False}]
+        
+        return []
 
-    def _recognize_once(self, frame) -> List[dict]:
-        vector, box_px = _embedding_from_frame(frame)
-        if vector is None or box_px is None:
-            return []
+    def _detect_face_haar(self, frame) -> Optional[Tuple[int, int, int, int]]:
+        """Fast Haar cascade face detection. Returns (x, y, w, h) or None."""
+        if _DETECTOR is None:
+            return None
+        try:
+            gray = cv2.cvtColor(frame, cv2.COLOR_RGB2GRAY)
+            faces = _DETECTOR.detectMultiScale(
+                gray, scaleFactor=1.1, minNeighbors=5, minSize=(60, 60)
+            )
+            if len(faces) == 0:
+                return None
+            # Return largest face
+            largest = max(faces, key=lambda f: f[2] * f[3])
+            return tuple(largest)  # (x, y, w, h)
+        except Exception:
+            return None
 
+    def _recognize_once(self, frame, face_box) -> List[dict]:
+        """Run ArcFace recognition on a detected face box."""
+        x, y, fw, fh = face_box
+        
+        # Crop face region
         h, w = frame.shape[:2]
-        x, y, fw, fh = box_px
-        box = [x / w, y / h, (x + fw) / w, (y + fh) / h]
+        x1 = max(0, x)
+        y1 = max(0, y)
+        x2 = min(w, x + fw)
+        y2 = min(h, y + fh)
+        
+        if x2 <= x1 or y2 <= y1:
+            return []
+        
+        face_crop = frame[y1:y2, x1:x2]
+        if face_crop.size == 0:
+            return []
+        
+        # Get embedding from face crop
+        vector, _ = _embedding_from_frame(face_crop)
+        if vector is None:
+            return []
+        
+        # Normalize box to original frame coordinates
+        box = [x1 / w, y1 / h, x2 / w, y2 / h]
 
         aadi_label, aami_label, aadi_score, aami_score = _compare_both(vector, self.threshold)
         best_score = max(aadi_score, aami_score)

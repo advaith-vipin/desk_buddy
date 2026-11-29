@@ -1,5 +1,6 @@
 """Text-to-Speech using Piper for Desk Buddy."""
 import os
+import random
 import re
 import subprocess
 import sys
@@ -13,6 +14,7 @@ import numpy as np
 import sounddevice as sd
 from desk_buddy.utils.config import config, resolve_path
 from desk_buddy.utils.logging import state_logger, logger
+from desk_buddy.audio.emotion import VoiceEmotion
 
 # In-process Piper (piper-tts >= 1.8). Loading the voice once removes the
 # ~6 s model-load that the CLI paid on every single spoken reply.
@@ -40,16 +42,49 @@ _ABBREVIATIONS = [
     (r'\bapprox\.', 'approximately'),
 ]
 
+# Human-like filler words and phrases for more natural speech
+_FILLER_WORDS = [
+    "you know",
+    "like",
+    "I mean",
+    "sort of",
+    "kind of",
+    "basically",
+    "actually",
+    "well",
+    "so",
+    "right",
+]
 
-def humanize_for_speech(text: str) -> str:
+# Emotion-specific voice parameters (length_scale, noise_scale, noise_w, speaker_id)
+# These adjust the voice character for different emotions
+_EMOTION_VOICE_PARAMS = {
+    VoiceEmotion.NEUTRAL: {"length_scale": 1.0, "noise_scale": 0.667, "noise_w": 0.8, "speaker_id": 0},
+    VoiceEmotion.HAPPY: {"length_scale": 0.9, "noise_scale": 0.6, "noise_w": 0.7, "speaker_id": 0},
+    VoiceEmotion.EXCITED: {"length_scale": 0.8, "noise_scale": 0.5, "noise_w": 0.6, "speaker_id": 0},
+    VoiceEmotion.SAD: {"length_scale": 1.2, "noise_scale": 0.8, "noise_w": 0.9, "speaker_id": 0},
+    VoiceEmotion.ANGRY: {"length_scale": 0.85, "noise_scale": 0.5, "noise_w": 0.5, "speaker_id": 0},
+    VoiceEmotion.CALM: {"length_scale": 1.15, "noise_scale": 0.7, "noise_w": 0.85, "speaker_id": 0},
+    VoiceEmotion.CONFUSED: {"length_scale": 1.1, "noise_scale": 0.75, "noise_w": 0.8, "speaker_id": 0},
+    VoiceEmotion.SURPRISED: {"length_scale": 0.85, "noise_scale": 0.55, "noise_w": 0.65, "speaker_id": 0},
+    VoiceEmotion.WORRIED: {"length_scale": 1.1, "noise_scale": 0.75, "noise_w": 0.85, "speaker_id": 0},
+    VoiceEmotion.BORED: {"length_scale": 1.25, "noise_scale": 0.85, "noise_w": 0.9, "speaker_id": 0},
+    VoiceEmotion.TIRED: {"length_scale": 1.3, "noise_scale": 0.9, "noise_w": 0.95, "speaker_id": 0},
+    VoiceEmotion.STRESSED: {"length_scale": 0.8, "noise_scale": 0.5, "noise_w": 0.5, "speaker_id": 0},
+    VoiceEmotion.CURIOUS: {"length_scale": 1.0, "noise_scale": 0.7, "noise_w": 0.8, "speaker_id": 0},
+}
+
+
+def humanize_for_speech(text: str, emotion: VoiceEmotion = VoiceEmotion.NEUTRAL) -> str:
     """Rewrite LLM/markdown text the way a person would say it out loud.
 
     Strips formatting the voice would otherwise read literally (*, #, emojis),
-    expands abbreviations, and turns em-dashes/ellipses into natural pauses so
-    sentence intonation lands instead of running flat.
+    expands abbreviations, adds natural filler words based on emotion, and turns
+    em-dashes/ellipses into natural pauses so sentence intonation lands.
     """
     if not text:
         return text
+    
     # Strip markdown formatting.
     text = re.sub(r'(\*\*|__)(.*?)\1', r'\2', text)
     text = re.sub(r'[*_`~#>|\[\]]', '', text)
@@ -73,10 +108,67 @@ def humanize_for_speech(text: str) -> str:
     text = re.sub(r'\s+([,.!?;:])', r'\1', text)
     text = re.sub(r'\n{2,}', '. ', text).replace('\n', ' ')
     text = re.sub(r'\s+', ' ', text).strip()
+    
+    # Add emotion-appropriate filler words for more natural speech
+    text = _add_fillers(text, emotion)
+    
     # A final period makes the voice fall instead of trailing up.
     if text and text[-1] not in '.!?,;:':
         text += '.'
     return text
+
+
+def _add_fillers(text: str, emotion: VoiceEmotion) -> str:
+    """Add natural filler words based on emotion."""
+    # Don't add fillers to very short responses
+    if len(text.split()) < 4:
+        return text
+        
+    # Emotion-appropriate filler insertion
+    filler_chance = {
+        VoiceEmotion.NEUTRAL: 0.15,
+        VoiceEmotion.HAPPY: 0.1,
+        VoiceEmotion.EXCITED: 0.05,  # Excited people speak fast, fewer fillers
+        VoiceEmotion.SAD: 0.25,      # Sad speech has more pauses/fillers
+        VoiceEmotion.ANGRY: 0.05,    # Angry speech is direct
+        VoiceEmotion.CALM: 0.2,
+        VoiceEmotion.CONFUSED: 0.3,  # Confused speech has more fillers
+        VoiceEmotion.SURPRISED: 0.1,
+        VoiceEmotion.WORRIED: 0.25,
+        VoiceEmotion.BORED: 0.3,
+        VoiceEmotion.TIRED: 0.2,
+        VoiceEmotion.STRESSED: 0.1,
+        VoiceEmotion.CURIOUS: 0.2,   # Curious speech has some fillers
+    }
+    
+    chance = filler_chance.get(emotion, 0.15)
+    if random.random() > chance:
+        return text
+        
+    filler = random.choice(_FILLER_WORDS)
+    
+    # Split into sentences while keeping punctuation
+    sentences = re.split(r'(?<=[.!?])\s+', text)
+    if len(sentences) < 2:
+        # Single sentence - insert at start or after first comma
+        if ',' in text and random.random() < 0.5:
+            # Insert after first comma
+            parts = text.split(',', 1)
+            return parts[0] + ', ' + filler + ', ' + parts[1].lstrip()
+        else:
+            # Insert at start
+            return filler.capitalize() + ', ' + text.lstrip()
+    
+    # Multiple sentences - insert at a natural boundary
+    insert_pos = random.randrange(len(sentences))
+    if insert_pos == 0:
+        # At the beginning
+        sentences[0] = filler.capitalize() + ', ' + sentences[0].lstrip()
+    else:
+        # Before a sentence (after previous sentence's punctuation)
+        sentences[insert_pos] = filler + ', ' + sentences[insert_pos].lstrip()
+        
+    return ' '.join(sentences)
 
 
 def list_pulse_sinks() -> list:
@@ -107,7 +199,7 @@ def list_pulse_sinks() -> list:
 
 
 class TTSEngine:
-    """Text-to-speech using Piper."""
+    """Text-to-speech using Piper with emotion support."""
     
     def __init__(
         self,
@@ -124,10 +216,10 @@ class TTSEngine:
         raw_config = config_path or config.get('tts', 'config_path', './models/piper/en_US-lessac-medium.onnx.json')
         self.model_path = resolve_path(raw_model) or raw_model
         self.config_path = resolve_path(raw_config) or raw_config
-        self.speaker_id = speaker_id if speaker_id is not None else config.get('tts', 'speaker_id', 0)
-        self.length_scale = length_scale or config.get('tts', 'length_scale', 1.0)
-        self.noise_scale = noise_scale or config.get('tts', 'noise_scale', 0.667)
-        self.noise_w = noise_w or config.get('tts', 'noise_w', 0.8)
+        self.default_speaker_id = speaker_id if speaker_id is not None else config.get('tts', 'speaker_id', 0)
+        self.default_length_scale = length_scale or config.get('tts', 'length_scale', 1.0)
+        self.default_noise_scale = noise_scale or config.get('tts', 'noise_scale', 0.667)
+        self.default_noise_w = noise_w or config.get('tts', 'noise_w', 0.8)
         self.enabled = config.get('tts', 'enabled', True)
         
         self._piper_bin = None
@@ -138,6 +230,20 @@ class TTSEngine:
         # the face-greeting both call speak() from different threads, and two
         # overlapping Piper streams would garble the audio device.
         self._speak_lock = threading.Lock()
+    
+    def _get_emotion_params(self, emotion: VoiceEmotion) -> dict:
+        """Get voice parameters for a specific emotion."""
+        base_params = {
+            "length_scale": self.default_length_scale,
+            "noise_scale": self.default_noise_scale,
+            "noise_w": self.default_noise_w,
+            "speaker_id": self.default_speaker_id,
+        }
+        emotion_params = _EMOTION_VOICE_PARAMS.get(emotion, {})
+        # Merge emotion params with base params
+        result = base_params.copy()
+        result.update(emotion_params)
+        return result
     
     def _find_piper(self) -> Optional[str]:
         """Find piper executable."""
@@ -228,12 +334,12 @@ class TTSEngine:
             self.initialize()
         return not self._fallback_mode
     
-    def speak(self, text: str) -> bool:
-        """Speak text using Piper TTS (serialized across threads)."""
+    def speak(self, text: str, emotion: VoiceEmotion = VoiceEmotion.NEUTRAL) -> bool:
+        """Speak text using Piper TTS with emotion support (serialized across threads)."""
         with self._speak_lock:
-            return self._speak_unlocked(text)
+            return self._speak_unlocked(text, emotion)
 
-    def _speak_unlocked(self, text: str) -> bool:
+    def _speak_unlocked(self, text: str, emotion: VoiceEmotion = VoiceEmotion.NEUTRAL) -> bool:
         """Speak text; callers must hold ``_speak_lock``."""
         if not text or not text.strip():
             return True
@@ -246,7 +352,7 @@ class TTSEngine:
             return True
         
         # Say it like a person: never feed raw markdown to the voice.
-        text = humanize_for_speech(text)
+        text = humanize_for_speech(text, emotion)
         if not text or not text.strip():
             return True
         
@@ -259,7 +365,7 @@ class TTSEngine:
         # Fast path: warm in-process voice, raw PCM streamed to the player
         # (playback starts before synthesis of the whole reply finishes).
         if self._voice is not None:
-            return self._speak_inprocess(text)
+            return self._speak_inprocess(text, emotion)
 
         try:
             # Create temporary WAV file
@@ -267,19 +373,22 @@ class TTSEngine:
                 tmp_path = tmp_file.name
             
             try:
+                # Get emotion-specific parameters
+                params = self._get_emotion_params(emotion)
+                
                 # Run piper to generate audio
                 cmd = [
                     self._piper_bin,
                     '--model', self.model_path,
                     '--config', self.config_path,
                     '--output_file', tmp_path,
-                    '--length_scale', str(self.length_scale),
-                    '--noise_scale', str(self.noise_scale),
-                    '--noise_w', str(self.noise_w),
+                    '--length_scale', str(params["length_scale"]),
+                    '--noise_scale', str(params["noise_scale"]),
+                    '--noise_w', str(params["noise_w"]),
                 ]
                 
-                if self.speaker_id is not None:
-                    cmd.extend(['--speaker', str(self.speaker_id)])
+                if params["speaker_id"] is not None:
+                    cmd.extend(['--speaker', str(params["speaker_id"])])
                 
                 # Run piper with text as stdin
                 result = subprocess.run(
@@ -314,16 +423,17 @@ class TTSEngine:
             return False
 
     # ------------------------------------------------- in-process Piper path ---
-    def _synthesis_config(self):
+    def _synthesis_config(self, emotion: VoiceEmotion = VoiceEmotion.NEUTRAL):
         """Voice tuning from config.yaml (so the sound matches the CLI path)."""
         if SynthesisConfig is None:
             return None
+        params = self._get_emotion_params(emotion)
         try:
             return SynthesisConfig(
-                speaker_id=self.speaker_id,
-                length_scale=self.length_scale,
-                noise_scale=self.noise_scale,
-                noise_w_scale=self.noise_w,
+                speaker_id=params["speaker_id"],
+                length_scale=params["length_scale"],
+                noise_scale=params["noise_scale"],
+                noise_w_scale=params["noise_w"],
             )
         except Exception:
             return None
@@ -364,10 +474,10 @@ class TTSEngine:
             logger.debug(f"Could not start {tool}: {e}")
             return None
 
-    def _speak_inprocess(self, text: str) -> bool:
+    def _speak_inprocess(self, text: str, emotion: VoiceEmotion = VoiceEmotion.NEUTRAL) -> bool:
         """Synthesize with the warm voice and play as it is produced."""
         try:
-            chunks = self._voice.synthesize(text, syn_config=self._synthesis_config())
+            chunks = self._voice.synthesize(text, syn_config=self._synthesis_config(emotion))
         except Exception as e:
             logger.error(f"Piper synthesis failed: {e}")
             return self._fallback_speak(text)

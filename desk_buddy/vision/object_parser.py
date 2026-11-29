@@ -47,6 +47,18 @@ _DESCRIPTION_PATTERNS: list[tuple[str, str]] = [
     (r"plant", "plant"),
     (r"battery", "battery"),
     (r"phone", "phone"),
+    (r"what.*(?:see|seeing|looking\s+at|detect|spot|notice)", ""),  # Generic scene query
+    (r"what.*(?:near|around|here|on\s+my\s+desk|in\s+front)", ""),
+    (r"what.*(?:is|are)\s+there", ""),
+    (r"what.*(?:do\s+you\s+)?(?:see|spot|notice|detect|find)", ""),
+    (r"what.*(?:am\s+i|'s\s+)\s+(?:near|next\s+to|close\s+to)", ""),
+    (r"identify\s+(?:that|this|what)", ""),
+    (r"tell\s+me\s+what.*(?:is|are)", ""),
+    (r"what.*object", ""),
+    (r"what.*item", ""),
+    (r"scan.*(?:desk|area|room|here)", ""),
+    (r"look.*(?:around|at.*desk|at.*room)", ""),
+    (r"check.*(?:desk|area|room|here|what)", ""),
 ]
 
 

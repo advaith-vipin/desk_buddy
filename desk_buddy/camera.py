@@ -43,6 +43,9 @@ class Camera:
         self.index: int = int(config.get('vision', 'camera_index', 0))
         self.frame_width = int(config.get('vision', 'frame_width', 640))
         self.frame_height = int(config.get('vision', 'frame_height', 480))
+        self.target_fps = int(config.get('vision', 'camera_fps', 15))
+        self._frame_interval = 1.0 / self.target_fps
+        self._last_capture_time = 0.0
         self._lock = threading.Lock()
         self._last_frame = None
         self.last_error: str = ""
@@ -57,15 +60,28 @@ class Camera:
         self.close()
         try:
             self._picam2 = Picamera2(camera_num=self.index)
-            self._picam2.configure(
-                self._picam2.create_preview_configuration(
-                    main={
-                        "size": (self.frame_width, self.frame_height),
-                        "format": "RGB888",
-                    }
-                )
+            config_obj = self._picam2.create_preview_configuration(
+                main={
+                    "size": (self.frame_width, self.frame_height),
+                    "format": "RGB888",
+                }
             )
+            self._picam2.configure(config_obj)
             self._picam2.start()
+            # Disable auto-exposure FIRST, then set manual values
+            self._picam2.set_controls({
+                "AeEnable": False,
+                "AwbEnable": True,
+            })
+            time.sleep(0.1)
+            # Set manual exposure and gain for dark environments
+            # Using max values that actually take effect on OV5647
+            self._picam2.set_controls({
+                "ExposureTime": 83181,  # ~83ms (max that takes effect)
+                "AnalogueGain": 32.0,   # 32x gain (max that takes effect)
+            })
+            # Wait for settings to take effect
+            time.sleep(0.3)
             self.last_error = ""
             logger.info(f"Camera opened on index {self.index} (Picamera2 RGB888 -> RGB)")
             return True
@@ -78,9 +94,23 @@ class Camera:
 
     # ---------------------------------------------------------------- frames ---
     def read(self):
-        """Read the latest frame (mirrored, RGB). Returns None on failure."""
+        """Read the latest frame (mirrored, RGB). Returns None on failure.
+
+        Rate-limited to target_fps. Always returns the newest frame
+        (1-frame queue, old frames discarded).
+        """
         if self._picam2 is None:
             return None
+        
+        # Rate limiting: ensure we don't capture faster than target_fps
+        now = time.monotonic()
+        elapsed = now - self._last_capture_time
+        if elapsed < self._frame_interval:
+            # Return the last captured frame instead of capturing a new one
+            # This implements the "1 frame maximum queue, always newest" policy
+            with self._lock:
+                return self._last_frame.copy() if self._last_frame is not None else None
+        
         with self._lock:
             try:
                 frame = self._picam2.capture_array()
@@ -98,6 +128,7 @@ class Camera:
             frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
         frame = cv2.flip(frame, 1)  # mirror horizontally for selfie-like preview
         self._last_frame = frame
+        self._last_capture_time = now
         return frame
 
     @property

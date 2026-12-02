@@ -35,4 +35,5 @@ data/ai_providers.json
 /data/object_memory/
 
 # macOS
-.DS_Store
+.DS_StoreFace_Project/arcface_r50/arcface_r50.safetensors
+Face_Project/arcface_r50/arcface_r50.safetensors

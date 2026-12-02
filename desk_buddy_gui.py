@@ -278,6 +278,11 @@ class DeskBuddyGUI:
         self.root.minsize(780, 600)
         self.root.protocol("WM_DELETE_WINDOW", self._on_main_close)
 
+        # Keyboard shortcuts
+        self.root.bind('<F1>', lambda e: self._toggle_chat_window())
+        self.root.bind('<Escape>', lambda e: self._toggle_chat_window())
+        self.root.bind('<Control-m>', lambda e: self._toggle_chat_window())
+
         # --- Core state ----------------------------------------------------
         self.buddy: Optional[DeskBuddy] = None
         self._buddy_ready = threading.Event()
@@ -310,10 +315,14 @@ class DeskBuddyGUI:
         # Captured-photo gallery.  The store is the same singleton the photo
         # tools use, so the UI and the LLM never disagree about the folder.
         self.photo_store = None
-        try:
-            self.photo_store = get_photo_store()
-        except Exception as exc:
-            logger.error("GUI: photo folder unavailable: %s", exc)
+        photos_enabled = config.get("photos", "enabled", False)
+        if photos_enabled:
+            try:
+                self.photo_store = get_photo_store()
+            except Exception as exc:
+                logger.error("GUI: photo folder unavailable: %s", exc)
+        else:
+            logger.info("Photos feature disabled via config")
         self._gallery_images: List[Any] = []
         self._gallery_signature = None
         self._gallery_loading = False
@@ -346,12 +355,8 @@ class DeskBuddyGUI:
 
         # Live settings mirror the widgets so background threads can read them
         # without touching Tk variables.
-        self._face_recognition_enabled = bool(
-            self.settings["vision"]["face_recognition"]
-        )
-        self._object_detection_enabled = bool(
-            self.settings["vision"]["object_detection"]
-        )
+        self._face_recognition_enabled = True
+        self._object_detection_enabled = True
         self._detection_interval = float(
             self.settings["vision"]["detection_interval"]
         )
@@ -393,6 +398,9 @@ class DeskBuddyGUI:
         # Requirement: at launch only the face window is shown. The chat window is
         # revealed once Aami or Aadi is recognised.
         self.root.withdraw()
+        
+        # Ensure face window stays on top and visible
+        self.root.after(500, self._ensure_face_visible)
 
         self._append(
             "Desk Buddy: Ready. The camera starts automatically.\n"
@@ -400,6 +408,31 @@ class DeskBuddyGUI:
             "system",
         )
         set_gui(self)
+
+    def _ensure_face_visible(self) -> None:
+        """Ensure face window stays visible and camera stays running."""
+        if self._shutting_down:
+            return
+        
+        def _check_and_show():
+            try:
+                # Keep camera service running
+                svc = camera_service()
+                if not svc.is_open:
+                    svc.start()
+                
+                # Keep face window visible
+                if self._face_window is not None and self._face_window.is_running():
+                    self._face_window.show()
+                    self._face_window.lift()
+            except Exception as exc:
+                logger.debug(f"_ensure_face_visible: {exc}")
+        
+        self._ui_call(_check_and_show)
+        
+        # Re-schedule
+        if not self._shutting_down:
+            self.root.after(5000, self._ensure_face_visible)
 
     # ------------------------------------------------------------------ vars
     def _create_variables(self) -> None:
@@ -419,12 +452,6 @@ class DeskBuddyGUI:
             value=self.settings["llm"]["max_new_tokens"]
         )
         self.var_model = tk.StringVar(value=self.settings["llm"]["ollama_model"])
-        self.var_face_enabled = tk.BooleanVar(
-            value=self.settings["vision"]["face_recognition"]
-        )
-        self.var_object_enabled = tk.BooleanVar(
-            value=self.settings["vision"]["object_detection"]
-        )
         self.var_detection_interval = tk.DoubleVar(
             value=self.settings["vision"]["detection_interval"]
         )
@@ -434,23 +461,13 @@ class DeskBuddyGUI:
         self.var_face_threshold = tk.DoubleVar(
             value=self.settings["vision"]["face_threshold"]
         )
-        self.var_auto_camera = tk.BooleanVar(
-            value=self.settings["advanced"]["auto_open_camera"]
-        )
-        self.var_greeting_enabled = tk.BooleanVar(
-            value=self.settings["advanced"]["greeting_enabled"]
-        )
-        self.var_greeting_confirmations = tk.IntVar(
-            value=self.settings["advanced"]["greeting_confirmations"]
-        )
         self.photo_count_var = tk.StringVar(value="Photos: 0")
         self.model_status_var = tk.StringVar(value="Models: checking...")
         self.detection_stats_var = tk.StringVar(value="Detection: idle")
-        self.memory_count_var = tk.StringVar(value="Memory: 0/20")
         self.current_search_var = tk.StringVar(value="Search: idle")
         self.watch_status_var = tk.StringVar(value="Watch: idle")
         self.curiosity_var = tk.BooleanVar(
-            value=bool(config.get("personality", "enabled", True))
+            value=bool(config.get("curiosity", "enabled", False))
         )
         self.provider_active_var = tk.StringVar(value="Active provider: checking...")
         self.provider_reason_var = tk.StringVar(value="Switch status: no switch yet.")
@@ -494,10 +511,36 @@ class DeskBuddyGUI:
         )
         self.curiosity_chk.pack(side=tk.LEFT, padx=(10, 6))
 
-        self.view_memories_btn = ttk.Button(
-            controls, text="View Memories", command=self._on_view_memories
+        # Movement control buttons
+        self.move_forward_btn = ttk.Button(
+            controls, text="↑ Forward", command=lambda: self._move_car("forward")
         )
-        self.view_memories_btn.pack(side=tk.LEFT, padx=6)
+        self.move_forward_btn.pack(side=tk.LEFT, padx=6)
+
+        self.move_backward_btn = ttk.Button(
+            controls, text="↓ Backward", command=lambda: self._move_car("backward")
+        )
+        self.move_backward_btn.pack(side=tk.LEFT, padx=6)
+
+        self.move_left_btn = ttk.Button(
+            controls, text="← Left", command=lambda: self._move_car("left")
+        )
+        self.move_left_btn.pack(side=tk.LEFT, padx=6)
+
+        self.move_right_btn = ttk.Button(
+            controls, text="Right →", command=lambda: self._move_car("right")
+        )
+        self.move_right_btn.pack(side=tk.LEFT, padx=6)
+
+        self.stop_car_btn = ttk.Button(
+            controls, text="■ Stop", command=lambda: self._move_car("stop")
+        )
+        self.stop_car_btn.pack(side=tk.LEFT, padx=6)
+
+        self.toggle_chat_btn = ttk.Button(
+            controls, text="☰ Chat", command=self._toggle_chat_window
+        )
+        self.toggle_chat_btn.pack(side=tk.LEFT, padx=6)
 
         self.take_picture_btn = ttk.Button(
             controls, text="Take Picture", command=self._take_picture
@@ -544,9 +587,9 @@ class DeskBuddyGUI:
         notebook.add(providers_tab, text="Providers")
         self._create_providers_tab(providers_tab)
 
-        advanced_tab = ttk.Frame(notebook, padding=10)
-        notebook.add(advanced_tab, text="Advanced")
-        self._create_advanced_tab(advanced_tab)
+        companion_tab = ttk.Frame(notebook, padding=10)
+        notebook.add(companion_tab, text="Companion")
+        self._create_companion_tab(companion_tab)
 
         notebook.bind("<<NotebookTabChanged>>", self._on_notebook_tab_changed)
 
@@ -722,18 +765,18 @@ class DeskBuddyGUI:
 
     # ------------------------------------------------------------ vision tab
     def _create_vision_tab(self, parent: ttk.Frame) -> None:
-        ttk.Checkbutton(
+        ttk.Label(
             parent,
-            text="Face detection and recognition",
-            variable=self.var_face_enabled,
-            command=self._on_face_toggle,
+            text="Face detection and recognition: Always ON",
+            foreground="#1b7f3b",
+            font=("Helvetica", 10, "bold"),
         ).grid(row=0, column=0, columnspan=2, sticky="w", pady=2)
 
-        ttk.Checkbutton(
+        ttk.Label(
             parent,
-            text="Object detection",
-            variable=self.var_object_enabled,
-            command=self._on_object_toggle,
+            text="Object detection: Always ON",
+            foreground="#1b7f3b",
+            font=("Helvetica", 10, "bold"),
         ).grid(row=1, column=0, columnspan=2, sticky="w", pady=2)
 
         ttk.Label(parent, text="Object detection interval (s):").grid(
@@ -787,15 +830,9 @@ class DeskBuddyGUI:
 
         ttk.Label(
             parent,
-            textvariable=self.memory_count_var,
-            foreground="#444444",
-        ).grid(row=7, column=0, columnspan=2, sticky="w", pady=(2, 2))
-
-        ttk.Label(
-            parent,
             textvariable=self.current_search_var,
             foreground="#444444",
-        ).grid(row=8, column=0, columnspan=2, sticky="w", pady=(2, 2))
+        ).grid(row=7, column=0, columnspan=2, sticky="w", pady=(2, 2))
 
         ttk.Label(
             parent,
@@ -831,48 +868,18 @@ class DeskBuddyGUI:
         )
         self.reset_greeting_btn.grid(row=12, column=0, sticky="w", pady=(8, 2))
 
-    # ---------------------------------------------------------- advanced tab
-    def _create_advanced_tab(self, parent: ttk.Frame) -> None:
-        ttk.Checkbutton(
-            parent,
-            text="Open the camera automatically at launch",
-            variable=self.var_auto_camera,
-            command=self._on_auto_camera_toggle,
-        ).grid(row=0, column=0, columnspan=2, sticky="w", pady=2)
-
-        ttk.Checkbutton(
-            parent,
-            text="Say hello when Aami or Aadi is recognised",
-            variable=self.var_greeting_enabled,
-            command=self._on_greeting_toggle,
-        ).grid(row=1, column=0, columnspan=2, sticky="w", pady=2)
-
-        ttk.Label(parent, text="Consecutive detections before greeting:").grid(
-            row=2, column=0, sticky="w", pady=2
-        )
-        ttk.Spinbox(
-            parent,
-            from_=1,
-            to=10,
-            increment=1,
-            width=8,
-            textvariable=self.var_greeting_confirmations,
-        ).grid(row=2, column=1, sticky="w", padx=6)
-
-        ttk.Label(
-            parent,
-            text=(
-                "Camera commands understood by voice and text:\n"
-                "open camera, close camera, take a picture, save the picture, "
-                "what do you see, find <any object>, what objects are on my "
-                "desk, find something red."
-            ),
-            foreground="#666666",
-            justify=tk.LEFT,
-        ).grid(row=3, column=0, columnspan=2, sticky="w", pady=(8, 2))
-
     # ------------------------------------------------------------ photos tab
     def _create_photos_tab(self, parent: ttk.Frame) -> None:
+        photos_enabled = config.get("photos", "enabled", False)
+        if not photos_enabled:
+            ttk.Label(
+                parent,
+                text="Photos feature is disabled. Enable 'photos.enabled' in config.yaml to use this feature.",
+                foreground="#b00020",
+                wraplength=800,
+            ).pack(pady=20)
+            return
+
         toolbar = ttk.Frame(parent)
         toolbar.pack(fill=tk.X)
 
@@ -1031,6 +1038,230 @@ class DeskBuddyGUI:
             wraplength=820,
         ).pack(fill=tk.X, pady=(6, 0))
 
+    def _create_companion_tab(self, parent: ttk.Frame) -> None:
+        """Create the Companion system status and control tab."""
+        # Master enable/disable
+        master_frame = ttk.LabelFrame(parent, text="Companion System", padding=10)
+        master_frame.pack(fill=tk.X, pady=(0, 10))
+
+        self.companion_enabled_var = tk.BooleanVar(
+            value=config.get("companion", "enabled", True)
+        )
+        ttk.Checkbutton(
+            master_frame,
+            text="Enable Companion System",
+            variable=self.companion_enabled_var,
+            command=self._on_companion_toggle,
+        ).pack(anchor=tk.W)
+
+        # Status display
+        status_frame = ttk.LabelFrame(parent, text="Status", padding=10)
+        status_frame.pack(fill=tk.BOTH, expand=True, pady=(0, 10))
+
+        self.companion_status_text = tk.Text(
+            status_frame,
+            height=15,
+            state=tk.DISABLED,
+            bg="#f7f7f7",
+            font=("Consolas", 9),
+            wrap=tk.WORD,
+        )
+        self.companion_status_text.pack(fill=tk.BOTH, expand=True)
+
+        # Controls
+        control_frame = ttk.Frame(parent)
+        control_frame.pack(fill=tk.X)
+
+        ttk.Button(
+            control_frame,
+            text="Refresh Status",
+            command=self._refresh_companion_status,
+        ).pack(side=tk.LEFT, padx=(0, 6))
+
+        ttk.Button(
+            control_frame,
+            text="Trigger Morning Greeting",
+            command=self._trigger_morning_greeting,
+        ).pack(side=tk.LEFT, padx=6)
+
+        ttk.Button(
+            control_frame,
+            text="Trigger Evening Summary",
+            command=self._trigger_evening_summary,
+        ).pack(side=tk.LEFT, padx=6)
+
+        ttk.Button(
+            control_frame,
+            text="Trigger Science Fact",
+            command=self._trigger_science_fact,
+        ).pack(side=tk.LEFT, padx=6)
+
+        ttk.Button(
+            control_frame,
+            text="View Achievements",
+            command=self._show_achievements,
+        ).pack(side=tk.LEFT, padx=6)
+
+    def _refresh_companion_status(self) -> None:
+        """Refresh the companion status display."""
+        buddy = self.buddy
+        if buddy is None or not getattr(buddy, '_companion_initialized', False):
+            self._update_companion_text("Companion system not initialized.")
+            return
+
+        try:
+            companion = buddy._companion
+            if companion is None:
+                self._update_companion_text("Companion coordinator not available.")
+                return
+
+            status = companion.get_status()
+
+            lines = []
+            lines.append("=== COMPANION SYSTEM STATUS ===")
+            lines.append(f"Initialized: {status.get('initialized', False)}")
+            lines.append(f"Running: {status.get('running', False)}")
+            lines.append(f"System Busy: {status.get('system_busy', False)}")
+            lines.append("")
+
+            # Memory
+            mem = status.get('memory', {})
+            lines.append("--- MEMORY ---")
+            lines.append(f"Total memories: {mem.get('total', 0)} / {mem.get('capacity', 500)}")
+            for cat, count in mem.get('by_category', {}).items():
+                lines.append(f"  {cat}: {count}")
+            lines.append("")
+
+            # Personality
+            pers = status.get('personality', {})
+            lines.append("--- PERSONALITY ---")
+            for trait, value in pers.get('traits', {}).items():
+                lines.append(f"  {trait}: {value:.0%}")
+            lines.append(f"  Top interests: {', '.join(pers.get('top_interests', []))}")
+            lines.append(f"  Interactions: {pers.get('interaction_count', 0)}")
+            lines.append("")
+
+            # Curiosity
+            cur = status.get('curiosity', {})
+            lines.append("--- CURIOSITY ---")
+            lines.append(f"  Can ask: {cur.get('can_ask', False)}")
+            lines.append(f"  Pending question: {cur.get('pending', False)}")
+            lines.append(f"  Questions this hour: {cur.get('questions_this_hour', 0)}")
+            lines.append(f"  Cooldown remaining: {cur.get('cooldown_remaining', 0):.0f}s")
+            lines.append("")
+
+            # Activities
+            acts = status.get('activities', [])
+            lines.append("--- ACTIVITIES ---")
+            for act in acts:
+                lines.append(f"  {act['name']}: enabled={act['enabled']}, "
+                             f"next in {act['time_until_next']:.0f}s")
+            lines.append("")
+
+            # Daily
+            daily = status.get('daily', {})
+            lines.append("--- DAILY ROUTINES ---")
+            lines.append(f"  Day: {daily.get('day_number', 0)}")
+            lines.append(f"  Morning greeted: {daily.get('greeted_today', False)}")
+            lines.append(f"  Evening summarized: {daily.get('summarized_today', False)}")
+            lines.append("")
+
+            # Achievements
+            ach = status.get('achievements', {})
+            lines.append("--- ACHIEVEMENTS ---")
+            lines.append(f"  Unlocked: {ach.get('unlocked', 0)} / {ach.get('total', 0)} "
+                         f"({ach.get('percentage', 0)}%)")
+            for cat, counts in ach.get('by_category', {}).items():
+                lines.append(f"  {cat}: {counts['unlocked']}/{counts['total']}")
+
+            self._update_companion_text("\n".join(lines))
+
+        except Exception as exc:
+            logger.error("Failed to refresh companion status: %s", exc)
+            self._update_companion_text(f"Error refreshing status: {exc}")
+
+    def _update_companion_text(self, text: str) -> None:
+        """Update the companion status text widget."""
+        def _do_update():
+            self.companion_status_text.config(state=tk.NORMAL)
+            self.companion_status_text.delete(1.0, tk.END)
+            self.companion_status_text.insert(tk.END, text)
+            self.companion_status_text.config(state=tk.DISABLED)
+        self._ui_call(_do_update)
+
+    def _on_companion_toggle(self) -> None:
+        """Handle companion enable/disable toggle."""
+        enabled = self.companion_enabled_var.get()
+        config.set("companion", "enabled", enabled)
+        config.save()
+        buddy = self.buddy
+        if buddy is not None:
+            if enabled and not getattr(buddy, '_companion_initialized', False):
+                self._init_companion(buddy)
+            elif not enabled and getattr(buddy, '_companion_initialized', False):
+                buddy._companion.stop()
+                buddy._companion_initialized = False
+        self._refresh_companion_status()
+
+    def _trigger_morning_greeting(self) -> None:
+        """Manually trigger morning greeting."""
+        buddy = self.buddy
+        if buddy is not None and getattr(buddy, '_companion_initialized', False):
+            buddy._companion.daily.force_morning_greeting()
+            self._append("Desk Buddy: Triggered morning greeting.\n", "system")
+
+    def _trigger_evening_summary(self) -> None:
+        """Manually trigger evening summary."""
+        buddy = self.buddy
+        if buddy is not None and getattr(buddy, '_companion_initialized', False):
+            buddy._companion.daily.force_evening_summary()
+            self._append("Desk Buddy: Triggered evening summary.\n", "system")
+
+    def _trigger_science_fact(self) -> None:
+        """Manually trigger a science fact activity."""
+        buddy = self.buddy
+        if buddy is not None and getattr(buddy, '_companion_initialized', False):
+            buddy._companion.activities.trigger_activity("science_fact")
+            self._append("Desk Buddy: Triggered science fact.\n", "system")
+
+    def _show_achievements(self) -> None:
+        """Show achievements in a dialog."""
+        buddy = self.buddy
+        if buddy is None or not getattr(buddy, '_companion_initialized', False):
+            return
+
+        ach = buddy._companion.achievements
+        unlocked = ach.get_unlocked()
+        recent = ach.get_recent_unlocks(10)
+
+        dialog = tk.Toplevel(self.root)
+        dialog.title("Achievements")
+        dialog.geometry("500x400")
+        dialog.transient(self.root)
+
+        text = tk.Text(dialog, wrap=tk.WORD, font=("Consolas", 9))
+        text.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
+
+        lines = ["=== ACHIEVEMENTS ===", ""]
+        for a in recent:
+            tier_names = {1: "🥉 Bronze", 2: "🥈 Silver", 3: "🥇 Gold", 4: "💎 Platinum"}
+            tier = tier_names.get(a.tier, "⭐")
+            when = time.strftime("%Y-%m-%d %H:%M", time.localtime(a.unlocked_at))
+            lines.append(f"{tier} {a.name}")
+            lines.append(f"    {a.description}")
+            lines.append(f"    Unlocked: {when}")
+            lines.append("")
+
+        if not recent:
+            lines.append("No achievements unlocked yet.")
+            lines.append("")
+            lines.append(f"Progress: {ach.get_progress_summary()['unlocked']} / {ach.get_progress_summary()['total']}")
+
+        text.insert(tk.END, "\n".join(lines))
+        text.config(state=tk.DISABLED)
+
+        ttk.Button(dialog, text="Close", command=dialog.destroy).pack(pady=10)
+
     def _on_notebook_tab_changed(self, _event=None) -> None:
         try:
             tab = self.notebook.tab(self.notebook.select(), "text")
@@ -1040,6 +1271,8 @@ class DeskBuddyGUI:
             self._refresh_gallery(force=True)
         elif tab == "Providers":
             self._refresh_providers()
+        elif tab == "Companion":
+            self._refresh_companion_status()
 
     # --------------------------------------------------------------- status
     def _compute_status(self) -> Dict[str, str]:
@@ -1162,9 +1395,6 @@ class DeskBuddyGUI:
             try:
                 tools = self._camera_tools()
                 if tools is not None:
-                    self.memory_count_var.set(
-                        f"Memory: {tools._memory.count()}/20"
-                    )
                     box, label = tools.get_target_box()
                     active = bool(tools._active_operation)
                     self.cancel_btn.config(
@@ -1913,6 +2143,10 @@ class DeskBuddyGUI:
         try:
             buddy = self._create_buddy()
             buddy.start_background()
+            
+            # Initialize companion system
+            self._init_companion(buddy)
+            
             self._buddy_init_error = ""
             logger.info("GUI: DeskBuddy components initialised")
         except Exception as exc:
@@ -1924,6 +2158,30 @@ class DeskBuddyGUI:
             # Auto-start listening if enabled in config
             if self._auto_start_listening:
                 self._ui_call(self._start_listening)
+
+    def _init_companion(self, buddy: DeskBuddy) -> None:
+        """Initialize companion system with GUI speak callback."""
+        try:
+            if config.get("companion", "enabled", True):
+                from desk_buddy.companion import get_companion_coordinator
+                
+                def speak_callback(text: str) -> None:
+                    """Callback for companion to speak text via GUI."""
+                    self._ui_call(self._append, f"Desk Buddy: {text}\n", "buddy")
+                    if buddy is not None and buddy.tts is not None:
+                        try:
+                            buddy._speak(text)
+                        except Exception:
+                            pass
+
+                companion = get_companion_coordinator()
+                companion.initialize(speak_callback)
+                companion.start()
+                logger.info("GUI: Companion system initialized and started")
+            else:
+                logger.info("GUI: Companion system disabled in config")
+        except Exception as exc:
+            logger.error("GUI: Failed to initialize companion system: %s", exc)
 
     def _ensure_buddy_blocking(self, timeout: float = 30.0) -> Optional[DeskBuddy]:
         self._buddy_ready.wait(timeout)
@@ -2094,7 +2352,10 @@ class DeskBuddyGUI:
         window = self._face_window
         if window is None:
             return False
-        return window.is_running()
+        try:
+            return window.is_running()
+        except (RuntimeError, tk.TclError):
+            return False
 
     def _camera_status_dict(self) -> dict:
         svc = camera_service()
@@ -2142,6 +2403,19 @@ class DeskBuddyGUI:
         try:
             self.root.deiconify()
             self.root.lift()
+        except tk.TclError:
+            pass
+
+    def _toggle_chat_window(self) -> None:
+        """Toggle main chat window visibility."""
+        try:
+            if self._chat_open:
+                self.root.withdraw()
+                self._chat_open = False
+            else:
+                self.root.deiconify()
+                self.root.lift()
+                self._chat_open = True
         except tk.TclError:
             pass
 
@@ -2301,115 +2575,13 @@ class DeskBuddyGUI:
         """Enable/disable the curious independent-conversation personality."""
         enabled = bool(self.curiosity_var.get())
         try:
-            config.set("personality", "enabled", enabled)
-            config.set("personality", "silence", not enabled)
+            config.set("curiosity", "enabled", enabled)
+            config.set("curiosity", "silence", not enabled)
         except Exception as exc:
             logger.debug("Could not toggle curiosity: %s", exc)
         self._set_status(
             "Curiosity on" if enabled else "Curiosity off (silenced)"
         )
-
-    def _on_view_memories(self) -> None:
-        """Open a dialog listing learned objects with delete options."""
-        tools = self._camera_tools()
-        if tools is None:
-            self._set_status("Object memory unavailable.")
-            return
-        try:
-            result = tools.list_learned_objects()
-        except Exception as exc:
-            logger.error("List memories failed: %s", exc)
-            self._set_status(f"Memory error: {exc}")
-            return
-        if not result.get("ok"):
-            self._set_status(result.get("error", "Could not list memories."))
-            return
-
-        objects = result.get("objects", [])
-        count = result.get("count", 0)
-        maximum = result.get("max", 20)
-
-        dlg = tk.Toplevel(self.root)
-        dlg.title("Learned Objects")
-        dlg.transient(self.root)
-        dlg.geometry("520x400")
-        dlg.resizable(True, True)
-
-        ttk.Label(
-            dlg, text=f"Object memory: {count}/{maximum}",
-            font=("", 11, "bold"),
-        ).pack(pady=(8, 2))
-
-        frame = ttk.Frame(dlg, padding=8)
-        frame.pack(fill=tk.BOTH, expand=True)
-
-        columns = ("name", "description", "sightings", "last_seen")
-        tree = ttk.Treeview(frame, columns=columns, show="headings", height=10)
-        tree.heading("name", text="Name")
-        tree.heading("description", text="Description")
-        tree.heading("sightings", text="Seen")
-        tree.heading("last_seen", text="Last seen")
-        tree.column("name", width=140)
-        tree.column("description", width=200)
-        tree.column("sightings", width=50)
-        tree.column("last_seen", width=100)
-        tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
-
-        scroll = ttk.Scrollbar(frame, orient=tk.VERTICAL, command=tree.yview)
-        scroll.pack(side=tk.RIGHT, fill=tk.Y)
-        tree.configure(yscrollcommand=scroll.set)
-
-        def _fmt(ts):
-            try:
-                import datetime
-                return datetime.datetime.fromtimestamp(float(ts)).strftime(
-                    "%b %d %H:%M"
-                )
-            except Exception:
-                return ""
-
-        for obj in objects:
-            tree.insert(
-                "", tk.END,
-                iid=str(obj.get("id")),
-                values=(
-                    obj.get("name", "object"),
-                    obj.get("description", ""),
-                    obj.get("sightings", 1),
-                    _fmt(obj.get("last_seen", 0)),
-                ),
-            )
-
-        btns = ttk.Frame(dlg, padding=8)
-        btns.pack(fill=tk.X)
-
-        def _delete_selected():
-            sel = tree.selection()
-            if not sel:
-                return
-            oid = sel[0]
-            name = tree.item(oid, "values")[0]
-            if not self._ask_yes_no(
-                f"Delete '{name}'?", f"Remove '{name}' from object memory?"
-            ):
-                return
-            try:
-                res = tools.delete_learned_object(object_id=oid)
-            except Exception as exc:
-                logger.error("Delete memory failed: %s", exc)
-                self._set_status(f"Delete error: {exc}")
-                return
-            if res.get("ok"):
-                tree.delete(oid)
-                self._refresh_status_now()
-                self._set_status(res.get("message", "Deleted."))
-            else:
-                self._set_status(res.get("error", "Delete failed."))
-
-        ttk.Button(btns, text="Delete Selected", command=_delete_selected).pack(
-            side=tk.LEFT, padx=4
-        )
-        ttk.Button(btns, text="Close", command=dlg.destroy).pack(side=tk.RIGHT, padx=4)
 
     def _ask_yes_no(self, title: str, message: str) -> bool:
         from tkinter import messagebox
@@ -2915,6 +3087,29 @@ class DeskBuddyGUI:
             pass
         self._on_object_toggle()
 
+    def _move_car(self, direction: str) -> None:
+        """Send a movement command to the car."""
+        # Run car command in background to avoid blocking UI
+        def _run_car_command():
+            buddy = self.buddy
+            if buddy is None or buddy.car_tools is None:
+                self._ui_call(lambda: self._append("Desk Buddy: Car not initialized.\n", "error"))
+                self._ui_call(lambda: self._set_status("Car not available"))
+                return
+            if direction == "stop":
+                result = buddy.car_tools.execute("car_stop", {}, user_message="stop")
+            else:
+                result = buddy.car_tools.execute("car_move", {"direction": direction}, user_message=f"move {direction}")
+            
+            if result.get("ok"):
+                self._ui_call(lambda: self._append(f"Desk Buddy: {result.get('message', f'Moving {direction}')}\n", "buddy"))
+                self._ui_call(lambda: self._set_status(result.get('message', f'Moving {direction}')))
+            else:
+                self._ui_call(lambda: self._append(f"Desk Buddy: {result.get('error', 'Command failed')}\n", "error"))
+                self._ui_call(lambda: self._set_status(f"Car error: {result.get('error', 'Unknown')}"))
+        
+        threading.Thread(target=_run_car_command, name="gui-car-move", daemon=True).start()
+
     def _take_picture(self) -> None:
         """Capture the current frame into ``captured_photos``."""
         if not camera_service().is_open:
@@ -3196,8 +3391,6 @@ class DeskBuddyGUI:
                 "ollama_model": self.var_model.get().strip(),
             },
             "vision": {
-                "face_recognition": bool(self.var_face_enabled.get()),
-                "object_detection": bool(self.var_object_enabled.get()),
                 "detection_interval": float(
                     self.var_detection_interval.get()
                 ),
@@ -3205,13 +3398,6 @@ class DeskBuddyGUI:
                     self.var_detection_threshold.get()
                 ),
                 "face_threshold": float(self.var_face_threshold.get()),
-            },
-            "advanced": {
-                "auto_open_camera": bool(self.var_auto_camera.get()),
-                "greeting_enabled": bool(self.var_greeting_enabled.get()),
-                "greeting_confirmations": int(
-                    self.var_greeting_confirmations.get()
-                ),
             },
         }
         return self.settings
@@ -3239,7 +3425,7 @@ class DeskBuddyGUI:
         config.set(
             "face_recognition",
             "enabled",
-            bool(vision.get("face_recognition", True)),
+            True,
         )
         config.set(
             "face_recognition",
@@ -3249,7 +3435,7 @@ class DeskBuddyGUI:
         config.set(
             "vision",
             "detection_enabled",
-            bool(vision.get("object_detection", True)),
+            True,
         )
         config.set(
             "vision",
@@ -3275,13 +3461,9 @@ class DeskBuddyGUI:
             return False
 
     def _apply_live_settings(self) -> None:
-        self._face_recognition_enabled = bool(self.var_face_enabled.get())
-        self._object_detection_enabled = bool(self.var_object_enabled.get())
+        self._face_recognition_enabled = True
+        self._object_detection_enabled = True
         self._detection_interval = float(self.var_detection_interval.get())
-        self._greeting_enabled = bool(self.var_greeting_enabled.get())
-        self._greeting_confirmations = int(
-            self.var_greeting_confirmations.get()
-        )
         detector = self._object_detector
         if detector is not None:
             try:
@@ -3291,7 +3473,7 @@ class DeskBuddyGUI:
         window = self._face_window
         if window is not None:
             try:
-                window.set_detection_enabled(self._object_detection_enabled)
+                window.set_detection_enabled(True)
             except Exception:
                 pass
         buddy = self.buddy
@@ -3349,40 +3531,6 @@ class DeskBuddyGUI:
             buddy.tts.enabled = enabled
         self._set_status(f"Text-to-speech {'enabled' if enabled else 'disabled'}")
 
-    def _on_face_toggle(self) -> None:
-        self._face_recognition_enabled = bool(self.var_face_enabled.get())
-        config.set(
-            "face_recognition", "enabled", self._face_recognition_enabled
-        )
-        if self._face_recognition_enabled:
-            if self._face_window_alive():
-                self._start_face_detection()
-                self._set_status("Face detection enabled")
-            else:
-                self._set_status(
-                    "Face detection enabled — it starts with the camera"
-                )
-        else:
-            self._stop_face_detection()
-            self._set_status("Face detection disabled")
-
-    def _on_object_toggle(self) -> None:
-        self._object_detection_enabled = bool(self.var_object_enabled.get())
-        config.set(
-            "vision", "detection_enabled", self._object_detection_enabled
-        )
-        window = self._face_window
-        if window is not None:
-            try:
-                window.set_detection_enabled(self._object_detection_enabled)
-            except Exception:
-                pass
-        self._set_status(
-            "Object detection "
-            + ("enabled" if self._object_detection_enabled else "disabled")
-        )
-        self._refresh_status_now()
-
     def _on_detection_threshold_changed(self) -> None:
         detector = self._object_detector
         try:
@@ -3394,20 +3542,6 @@ class DeskBuddyGUI:
         config.set("vision", "score_threshold", value)
         self._set_status(f"Detection threshold: {value:.2f}")
         self._refresh_status_now()
-
-    def _on_auto_camera_toggle(self) -> None:
-        enabled = bool(self.var_auto_camera.get())
-        self.settings["advanced"]["auto_open_camera"] = enabled
-        self._set_status(
-            "Camera will "
-            + ("open automatically at launch" if enabled else "not open at launch")
-        )
-
-    def _on_greeting_toggle(self) -> None:
-        self._greeting_enabled = bool(self.var_greeting_enabled.get())
-        self._set_status(
-            "Greeting " + ("enabled" if self._greeting_enabled else "disabled")
-        )
 
     # ----------------------------------------------------------- microphone
     def _on_test_microphone(self) -> None:

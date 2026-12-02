@@ -27,6 +27,7 @@ from desk_buddy.tools.camera_tools import CameraToolExecutor, DefaultCameraHost,
 from desk_buddy.tools.car_tools import get_car_tools
 from desk_buddy.vision.object_parser import parse_object_request
 from desk_buddy.models.manager import get_model_manager
+from desk_buddy.companion import get_companion_coordinator
 from desk_buddy.utils.config import config
 from desk_buddy.utils.logging import state_logger, logger, setup_logging
 
@@ -274,6 +275,10 @@ class DeskBuddy:
         self._detection_stop_event = threading.Event()
         self._detection_lease = None
 
+        # Companion system
+        self._companion = get_companion_coordinator()
+        self._companion_initialized = False
+
     def _emit(self, event: str, payload: Optional[str] = None) -> None:
         """Notify the UI (GUI or CLI) about loop events."""
         callback = getattr(self, '_ui_callback', None)
@@ -303,6 +308,9 @@ class DeskBuddy:
         # Initialize components
         self._init_components()
 
+        # Initialize companion system
+        self._init_companion()
+
         # Start scheduler
         self.scheduler.start()
 
@@ -323,6 +331,7 @@ class DeskBuddy:
     def start_background(self) -> None:
         """Initialize components and mark running without blocking (for GUI thread)."""
         self._init_components()
+        self._init_companion()
         try:
             self.scheduler.start()
         except Exception:
@@ -362,6 +371,30 @@ class DeskBuddy:
         self._start_model_warmup()
 
         logger.info("All components initialized")
+
+    def _init_companion(self) -> None:
+        """Initialize and start the companion system."""
+        if getattr(self, '_companion_initialized', False):
+            return
+
+        def speak_callback(text: str) -> None:
+            """Callback for companion to speak text."""
+            if self._running and not self._turn_lock.locked():
+                try:
+                    self._speak(text)
+                except Exception as exc:
+                    logger.debug("Companion speak callback failed: %s", exc)
+
+        try:
+            if config.get("companion", "enabled", True):
+                self._companion.initialize(speak_callback)
+                self._companion.start()
+                self._companion_initialized = True
+                logger.info("Companion system initialized and started")
+            else:
+                logger.info("Companion system disabled in config")
+        except Exception as exc:
+            logger.error("Failed to initialize companion system: %s", exc)
 
     def _start_model_warmup(self) -> None:
         """Pre-warm LLM and vision models in background for low-latency first response."""
@@ -504,6 +537,13 @@ class DeskBuddy:
                         # Update camera tools with latest detections
                         if self.camera_tools and self.camera_tools.host:
                             self.camera_tools.host.run_detection(frame)
+
+                        # Process detections for companion curiosity
+                        if (getattr(self, '_companion_initialized', False) and self._companion is not None
+                                and not self._companion._system_busy):
+                            curiosity_response = self._companion.process_camera_detections(detections, frame)
+                            if curiosity_response and self._companion.can_speak_now():
+                                self._speak(curiosity_response)
                     except Exception as exc:
                         logger.debug(f"Continuous detection error: {exc}")
                 
@@ -596,6 +636,11 @@ class DeskBuddy:
                 # bouncing them as garbled.
                 if (self.handler.has_pending_title() or self.handler.has_pending_one_time() or self.handler.has_pending_clarify() or self.handler.has_pending_update_value()) and text.strip():
                     self._emit('input', text.strip())
+                    
+                    # Notify companion system we're busy
+                    if getattr(self, '_companion_initialized', False) and self._companion is not None:
+                        self._companion.set_system_busy(True)
+                    
                     self._emit('thinking')
                     state_logger.set_state('THINKING')
                     t_think = time.monotonic()
@@ -605,11 +650,22 @@ class DeskBuddy:
                     if response:
                         self._emit('output', response)
                         self._speak_if_needed(response)
+
+                    # Record interaction for companion
+                    if getattr(self, '_companion_initialized', False) and self._companion is not None:
+                        self._companion.record_user_interaction(text.strip())
+                        self._companion.set_system_busy(False)
+
                     time.sleep(config.get('audio', 'cooldown_ms', 300) / 1000.0)
                     continue
 
                 if confidence < 0.3 and len(text.strip().split()) <= 2:
                     self._emit('input', text.strip())
+                    
+                    # Notify companion system we're busy
+                    if getattr(self, '_companion_initialized', False) and self._companion is not None:
+                        self._companion.set_system_busy(True)
+                    
                     repaired = self._repair_garbled_text(text.strip(), confidence)
                     if repaired:
                         response = self._process_text(repaired, confidence,
@@ -619,12 +675,21 @@ class DeskBuddy:
                     if response:
                         self._emit('output', response)
                         self._speak_if_needed(response)
+
+                    # Record interaction for companion
+                    if getattr(self, '_companion_initialized', False) and self._companion is not None:
+                        self._companion.record_user_interaction(text.strip())
+                        self._companion.set_system_busy(False)
+
                     time.sleep(config.get('audio', 'cooldown_ms', 300) / 1000.0)
                     continue
 
                 self._emit('input', text.strip())
 
-                # THINK
+                # THINK - notify companion system we're busy
+                if getattr(self, '_companion_initialized', False) and self._companion is not None:
+                    self._companion.set_system_busy(True)
+
                 self._emit('thinking')
                 state_logger.set_state('THINKING')
                 t_think = time.monotonic()
@@ -636,6 +701,11 @@ class DeskBuddy:
                 if response:
                     self._emit('output', response)
                     self._speak_if_needed(response)
+
+                # Record interaction for companion personality development
+                if getattr(self, '_companion_initialized', False) and self._companion is not None:
+                    self._companion.record_user_interaction(text.strip())
+                    self._companion.set_system_busy(False)
 
                 # COOLDOWN before next listen
                 time.sleep(config.get('audio', 'cooldown_ms', 300) / 1000.0)
@@ -696,6 +766,14 @@ class DeskBuddy:
 
         # Curiosity: when Desk Buddy is waiting for the user to name an
         # unfamiliar object, save the object name ("That's a battery" -> battery).
+        # First check companion curiosity system
+        if (getattr(self, '_companion_initialized', False) and self._companion is not None
+                and self._companion.curiosity is not None
+                and self._companion.curiosity.has_pending_question()):
+            curiosity_reply = self._companion.handle_curiosity_answer(cleaned)
+            if curiosity_reply is not None:
+                return curiosity_reply
+
         curiosity_handler = getattr(self, 'curiosity_response_handler', None)
         if curiosity_handler is not None:
             try:
@@ -722,6 +800,14 @@ class DeskBuddy:
         photo_response = self._handle_photo_request(cleaned)
         if photo_response is not None:
             return photo_response
+
+        # Car control tools.  Let the LLM use car_move, car_stop, car_set_speed,
+        # car_timed_move, car_status for car commands. Fast keyword check first
+        # to avoid LLM overhead for non-car commands.
+        if self._is_car_command(cleaned):
+            car_response = self._handle_car_request(cleaned)
+            if car_response is not None:
+                return car_response
 
         # Check if awaiting clarification
         if self._awaiting_clarification and self._clarification_context:
@@ -947,10 +1033,43 @@ class DeskBuddy:
         self._remember(text, message)
         return message
 
-    # --- Car control ------------------------------------------------------
+    # --- Fast car keyword check ----------------------------------------------
+
+    _CAR_KEYWORDS = frozenset({
+        'car', 'forward', 'backward', 'back', 'front', 'left', 'right',
+        'move', 'drive', 'go', 'turn', 'stop', 'halt', 'freeze',
+        'speed', 'pace', 'faster', 'slower', 'slow', 'fast',
+        'dont move', "don't move", 'do not move', 'stay', 'wait',
+        'reverse', 'backup', 'back up',
+    })
+
+    def _is_car_command(self, text: str) -> bool:
+        """Fast check if text contains car control keywords."""
+        lowered = text.lower()
+        words = set(lowered.split())
+        # Check exact word matches first (fastest)
+        if words & self._CAR_KEYWORDS:
+            return True
+        # Check multi-word phrases
+        car_phrases = (
+            'move forward', 'move backward', 'move left', 'move right',
+            'go forward', 'go backward', 'go left', 'go right',
+            'go back', 'go back please',
+            'drive forward', 'drive backward', 'drive left', 'drive right',
+            'turn left', 'turn right', 'turn around', 'turn back',
+            'speed up', 'slow down', 'set speed',
+            'emergency stop', 'car status', 'car connected',
+            'move for', 'drive for', 'go for',
+            'reverse', 'back up', 'backup',
+            'forward', 'backward', 'left turn', 'right turn',
+        )
+        for phrase in car_phrases:
+            if phrase in lowered:
+                return True
+        return False
 
     def _handle_car_command(self, text: str) -> Optional[str]:
-        """Handle direct car commands for immediate response (especially stop)."""
+        """Handle critical safety commands directly (stop) AND fast path for simple commands."""
         car_tools = getattr(self, 'car_tools', None)
         car_controller = getattr(self, 'car_controller', None)
         if car_tools is None or car_controller is None:
@@ -960,7 +1079,11 @@ class DeskBuddy:
         if not lowered:
             return None
 
-        # Stop command - highest priority, handle immediately
+        # Notify companion about car command for achievements
+        if getattr(self, '_companion_initialized', False) and self._companion is not None:
+            self._companion.handle_car_command(text)
+
+        # Stop command - highest priority, handle immediately for safety
         stop_patterns = [
             r'\bstop\b', r'\bhalt\b', r'\bfreeze\b', r'\bemergency stop\b',
             r'\bdon\'t move\b', r'\bdo not move\b', r'\bstay\b', r'\bwait\b',
@@ -975,57 +1098,52 @@ class DeskBuddy:
                     self._emit('output', "Failed to stop car.")
                     return "Failed to stop car."
 
-        # Status check
+        # Fast path for simple movement commands - execute immediately without LLM
+        fast_result = self._handle_car_fast(lowered, car_tools)
+        if fast_result is not None:
+            return fast_result
+
+        # All other commands (complex sequences) go to LLM tool loop
+        return None
+
+    def _handle_car_fast(self, lowered: str, car_tools) -> Optional[str]:
+        """Execute simple car commands immediately without LLM overhead."""
+        import re
+        
+        # Status
         if re.search(r'\bcar\b.*\bstatus\b|\bstatus\b.*\bcar\b|\bis the car\b|\bcar connected\b', lowered):
-            result = car_tools.execute("car_status", {}, user_message=text)
+            result = car_tools.execute("car_status", {}, user_message=lowered)
             if result.get("ok"):
-                msg = result.get("message", "Car status retrieved.")
-                self._emit('output', msg)
-                return msg
+                return result.get("message", "Car status retrieved.")
             return None
 
-        # Speed commands
+        # Speed setting
         speed_match = re.search(r'\b(speed|pace)\b.*\b(\d{1,3})\b', lowered)
         if speed_match:
             try:
                 speed = int(speed_match.group(2))
                 speed = max(0, min(250, speed))
-                result = car_tools.execute("car_set_speed", {"speed": speed}, user_message=text)
+                result = car_tools.execute("car_set_speed", {"speed": speed}, user_message=lowered)
                 if result.get("ok"):
-                    msg = f"Car speed set to {speed}."
-                    self._emit('output', msg)
-                    return msg
+                    return f"Car speed set to {speed}."
             except (ValueError, IndexError):
                 pass
 
         if re.search(r'\b(speed up|faster|go faster)\b', lowered):
-            result = car_tools.execute("car_set_speed", {"speed": min(250, car_controller.get_state().speed + 50)}, user_message=text)
+            state = self.car_controller.get_state() if hasattr(self, 'car_controller') else None
+            current = state.speed if state else 250
+            result = car_tools.execute("car_set_speed", {"speed": min(250, current + 50)}, user_message=lowered)
             if result.get("ok"):
-                msg = "Car speed increased."
-                self._emit('output', msg)
-                return msg
+                return "Car speed increased."
 
         if re.search(r'\b(slow down|slower|go slower)\b', lowered):
-            result = car_tools.execute("car_set_speed", {"speed": max(0, car_controller.get_state().speed - 50)}, user_message=text)
+            state = self.car_controller.get_state() if hasattr(self, 'car_controller') else None
+            current = state.speed if state else 250
+            result = car_tools.execute("car_set_speed", {"speed": max(0, current - 50)}, user_message=lowered)
             if result.get("ok"):
-                msg = "Car speed decreased."
-                self._emit('output', msg)
-                return msg
+                return "Car speed decreased."
 
-        # Movement commands - delegate to LLM tool loop for complex commands
-        # But handle simple direct commands here
-        movement_keywords = {
-            'forward': ['forward', 'move forward', 'go forward', 'drive forward'],
-            'backward': ['backward', 'move backward', 'go backward', 'drive backward', 'reverse', 'back up'],
-            'left': ['turn left', 'go left', 'move left'],
-            'right': ['turn right', 'go right', 'move right'],
-            'forward_left': ['forward left', 'move forward left', 'go forward left'],
-            'forward_right': ['forward right', 'move forward right', 'go forward right'],
-            'backward_left': ['backward left', 'move backward left', 'go backward left', 'reverse left'],
-            'backward_right': ['backward right', 'move backward right', 'go backward right', 'reverse right'],
-        }
-
-        # Timed movement patterns
+        # Timed moves
         timed_match = re.search(r'\b(move|go|drive)\s+(\w+(?:\s+\w+)?)\s+for\s+(\d+(?:\.\d+)?)\s*(seconds?|secs?|ms|milliseconds?)\b', lowered)
         if timed_match:
             direction_text = timed_match.group(2).replace(' ', '_')
@@ -1034,22 +1152,139 @@ class DeskBuddy:
             duration_ms = int(duration_val * 1000) if unit.startswith('sec') else int(duration_val)
             duration_ms = max(100, min(10000, duration_ms))
 
-            # Map direction text to valid direction
+            movement_keywords = {
+                'forward': ['forward', 'move forward', 'go forward', 'drive forward', 'ahead', 'forwards'],
+                'backward': ['backward', 'move backward', 'go backward', 'drive backward', 'reverse', 'back up', 'back'],
+                'left': ['turn left', 'go left', 'move left', 'left', 'left turn'],
+                'right': ['turn right', 'go right', 'move right', 'right', 'right turn'],
+                'forward_left': ['forward left', 'move forward left', 'go forward left', 'diagonally left', 'forward and left'],
+                'forward_right': ['forward right', 'move forward right', 'go forward right', 'diagonally right', 'forward and right'],
+                'backward_left': ['backward left', 'move backward left', 'go backward left', 'reverse left', 'back left', 'backwards left'],
+                'backward_right': ['backward right', 'move backward right', 'go backward right', 'reverse right', 'back right', 'backwards right'],
+            }
             direction = None
-            for dir_key, patterns in movement_keywords.items():
-                if direction_text in patterns or direction_text == dir_key:
+            for dir_key, phrases in movement_keywords.items():
+                if any(p in lowered for p in phrases):
                     direction = dir_key
                     break
-
             if direction:
-                result = car_tools.execute("car_timed_move", {"direction": direction, "duration_ms": duration_ms}, user_message=text)
+                result = car_tools.execute("car_timed_move", {"direction": direction, "duration_ms": duration_ms}, user_message=lowered)
                 if result.get("ok"):
-                    msg = f"Moving {direction.replace('_', ' ')} for {duration_ms}ms."
-                    self._emit('output', msg)
-                    return msg
+                    return f"Moving {direction} for {duration_ms}ms."
 
-        # Let complex commands go through LLM tool loop
+        # Simple movement commands (continuous until stop)
+        movement_map = {
+            'forward': ['move forward', 'go forward', 'drive forward', 'forward', 'go forward please',
+                       'move to the front', 'move towards the front', 'move ahead', 'go ahead', 'move forwards'],
+            'backward': ['move backward', 'go backward', 'drive backward', 'backward', 'reverse', 'back up', 'go back', 'go back please', 'backup',
+                        'move to the back', 'move towards the back', 'move back', 'go back'],
+            'left': ['turn left', 'go left', 'move left', 'left', 'left turn',
+                    'move to the left', 'move towards the left', 'move a bit left', 'move slightly left'],
+            'right': ['turn right', 'go right', 'move right', 'right', 'right turn',
+                     'move to the right', 'move towards the right', 'move a bit right', 'move slightly right'],
+            'forward_left': ['forward left', 'move forward left', 'go forward left',
+                            'move diagonally left', 'move forward and left'],
+            'forward_right': ['forward right', 'move forward right', 'go forward right',
+                             'move diagonally right', 'move forward and right'],
+            'backward_left': ['backward left', 'move backward left', 'go backward left', 'reverse left',
+                             'move back left', 'move backwards left'],
+            'backward_right': ['backward right', 'move backward right', 'go backward right', 'reverse right',
+                              'move back right', 'move backwards right'],
+            'turn_around': ['turn around', 'spin around', 'rotate around', 'about face', 'turn back',
+                           'do a 180', 'turn 180'],
+        }
+        for direction, phrases in movement_map.items():
+            if any(p in lowered for p in phrases):
+                if direction == 'turn_around':
+                    # Execute as timed left turn for ~180 degrees
+                    result = car_tools.execute("car_timed_move", {"direction": "left", "duration_ms": 1500}, user_message=lowered)
+                    if result.get("ok"):
+                        return "Turning around."
+                else:
+                    result = car_tools.execute("car_move", {"direction": direction}, user_message=lowered)
+                    if result.get("ok"):
+                        return f"Moving {direction}."
+                return None
+
         return None
+
+    def _handle_car_request(self, text: str) -> Optional[str]:
+        """Route a car control request through the LLM tool system for complex commands.
+        
+        Simple commands are handled instantly by _handle_car_fast.
+        This only handles complex sequences like "turn right then move forward".
+        """
+        car_tools = getattr(self, 'car_tools', None)
+        car_controller = getattr(self, 'car_controller', None)
+        tool_runner = getattr(self, 'tool_runner', None)
+        if tool_runner is None or car_tools is None or car_controller is None:
+            return None
+
+        # Only handle explicit car control requests
+        lowered = text.lower().strip()
+        if not lowered:
+            return None
+        
+        # Check if this is a complex command that needs LLM (multiple actions, sequences)
+        # Simple commands already handled by _handle_car_fast
+        complex_keywords = (
+            'then', 'after', 'and then', 'followed by', 'sequence',
+            'circle', 'square', 'pattern', 'around', 'back and forth',
+        )
+        is_complex = any(kw in lowered for kw in complex_keywords)
+        
+        # Also check for multiple movement commands in one sentence
+        movement_count = sum(1 for kw in ['forward', 'backward', 'left', 'right', 'turn', 'move', 'go', 'drive'] if kw in lowered)
+        if movement_count > 1:
+            is_complex = True
+            
+        if not is_complex:
+            return None  # Simple commands handled by fast path
+
+        # Primary path: the LLM chooses a tool and uses its real result.
+        llm = getattr(self, 'llm', None)
+        if tool_runner is not None and llm is not None and llm.is_available():
+            try:
+                result = tool_runner.run(
+                    text,
+                    self._tool_messages(text),
+                    system_prompt=self._tool_system_prompt(),
+                    include_photos=False,
+                    include_web=False,
+                    include_camera=False,
+                )
+            except Exception as exc:
+                logger.error("Car tool run failed: %s", exc)
+                result = None
+
+            if result is not None:
+                if result.ok:
+                    reply = (result.text or "").strip()
+                    if reply:
+                        self._last_failed_text = None
+                        self._remember(text, reply)
+                        return reply
+                    if result.used_tools:
+                        reply = "Done."
+                        self._last_failed_text = None
+                        self._remember(text, reply)
+                        return reply
+                elif result.used_tools:
+                    reply = (
+                        "I completed some steps but couldn't finish safely. "
+                        + (result.error or "Please try again.")
+                    )
+                    self._remember(text, reply)
+                    return reply
+                else:
+                    logger.warning(
+                        "LLM car tools unavailable; LLM will handle: %s", result.error,
+                    )
+
+        message = self._provider_unavailable_message()
+        self._note_provider_failure(text)
+        self._remember(text, message)
+        return message
 
     # --- Live camera questions ------------------------------------------
     _VISUAL_REQUEST_RE = re.compile(
@@ -1230,6 +1465,13 @@ class DeskBuddy:
                 count = store.count()
         except Exception:
             pass
+        car_connected = False
+        try:
+            ctrl = getattr(self, 'car_controller', None)
+            if ctrl:
+                car_connected = ctrl.get_state().connected
+        except Exception:
+            pass
         return (
             "You are Desk Buddy, a warm, concise desk companion. You can "
             "control the camera, look at live frames and manage the user's "
@@ -1250,15 +1492,21 @@ class DeskBuddy:
             "and otherwise reports what object detection found. Report only "
             "objects in the structured tool results or the image. You can also "
             "use web_search and "
-            "fetch_webpage for current or external facts. Always call a tool "
-            "when the user asks for an action; never claim a photo was taken, "
+            "fetch_webpage for current or external facts. "
+            "You can control an Arduino car via serial with these tools: "
+            "car_move (forward, backward, left, right, forward_left, forward_right, backward_left, backward_right), "
+            "car_stop (immediate emergency stop), car_set_speed (0-250), "
+            "car_timed_move (direction + duration in ms), car_status. "
+            "Use car_stop immediately if something goes wrong. "
+            "For complex sequences like 'turn right then move forward', chain car_move calls. "
+            "Always call a tool when the user asks for an action; never claim a photo was taken, "
             "shown or deleted without a successful tool result. Only photos "
             "inside captured_photos can be managed. Deleting all photos or a "
             "large group requires the confirmation tool first; do not delete "
             "anything until the user explicitly confirms. If the target photo "
             "is unclear, ask which one. Keep replies to 1-3 short spoken "
             "sentences with no markdown. "
-            f"Current time: {now}. Captured photos: {count}."
+            f"Current time: {now}. Captured photos: {count}. Car connected: {car_connected}."
         )
 
     def _provider_unavailable_message(self) -> str:
@@ -2032,6 +2280,14 @@ class DeskBuddy:
         logger.info("Stopping Desk Buddy...")
         self._running = False
         set_buddy(None)
+
+        # Stop companion system
+        try:
+            if getattr(self, '_companion_initialized', False) and self._companion is not None:
+                self._companion.stop()
+                logger.info("Companion system stopped")
+        except Exception as exc:
+            logger.debug("Error stopping companion: %s", exc)
 
         # Stop continuous detection
         self._stop_continuous_detection()

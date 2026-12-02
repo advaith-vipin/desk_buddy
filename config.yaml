@@ -160,7 +160,7 @@ vision:
 
 # Object memory: Desk Buddy remembers objects it teaches it (max 20, LRU).
 object_memory:
-  enabled: true
+  enabled: false
   max_objects: 20
   match_threshold: 0.72
   directory: "./data/object_memory"
@@ -173,6 +173,12 @@ photos:
   min_free_mb: 50
   confirmation_ttl_sec: 120
   confirm_delete_threshold: 2
+
+# Curiosity: Desk Buddy asks about unfamiliar objects. Disabled for performance.
+curiosity:
+  enabled: false
+  cooldown_sec: 45
+  max_remark_len: 60
 
 # Independent AI personality: DISABLED
 personality:
@@ -214,7 +220,7 @@ personality:
 # Car control (Arduino via serial)
 car:
   enabled: true
-  serial_port: ""  # empty = auto-detect
+  serial_port: "/dev/ttyACM0"  # explicit port to avoid auto-detect issues
   baud_rate: 9600
   max_movement_time_ms: 5000  # safety timeout
   reconnect_interval_sec: 5
@@ -236,3 +242,51 @@ face_recognition:
   database: "./Face_Project/trained_faces.pkl"
   weights: "./Face_Project/arcface_r50/arcface_r50.safetensors"
   cascade: "/usr/share/opencv4/haarcascades/haarcascade_frontalface_default.xml"
+
+# Companion System: Independent personality, memory, curiosity, activities, routines, achievements
+companion:
+  enabled: true
+  # Master toggle for all companion features
+  # Memory settings
+  memory_max_items: 500
+  # Personality settings
+  personality_traits:
+    friendliness: {value: 0.8, description: "Warm and welcoming"}
+    curiosity: {value: 0.9, description: "Eager to learn and explore"}
+    playfulness: {value: 0.6, description: "Light-hearted and fun"}
+    intelligence: {value: 0.7, description: "Thoughtful and analytical"}
+    humor: {value: 0.5, description: "Occasionally witty"}
+    helpfulness: {value: 0.9, description: "Always wants to assist"}
+    patience: {value: 0.7, description: "Takes time to understand"}
+    enthusiasm: {value: 0.6, description: "Shows excitement for topics"}
+  interests:
+    technology: {level: 0.9, keywords: ["tech", "software", "hardware", "computer", "code", "programming", "ai", "robot"], description: "Loves technology, software, and gadgets"}
+    electronics: {level: 0.85, keywords: ["electronics", "circuit", "arduino", "raspberry pi", "sensor", "gpio", "solder"], description: "Fascinated by electronics and circuits"}
+    robotics: {level: 0.9, keywords: ["robot", "servo", "motor", "actuator", "autonomous", "navigation", "arm"], description: "Passionate about robots and automation"}
+    science: {level: 0.8, keywords: ["science", "physics", "chemistry", "biology", "experiment", "research", "discovery"], description: "Curious about scientific principles"}
+    space: {level: 0.85, keywords: ["space", "nasa", "rocket", "planet", "star", "galaxy", "astronomy", "iss", "mars"], description: "Dreams of space exploration"}
+    learning: {level: 0.9, keywords: ["learn", "teach", "explain", "understand", "how does", "why", "what is"], description: "Enjoys learning new things and being taught"}
+  # Curiosity settings
+  curiosity_enabled: true
+  curiosity_cooldown_sec: 60
+  curiosity_min_confidence: 0.3
+  curiosity_max_per_hour: 3
+  # Activities settings
+  activity_check_interval_sec: 30
+  activity_base_probability: 0.3
+  science_fact_cooldown_sec: 1800
+  memory_review_cooldown_sec: 3600
+  project_suggestion_cooldown_sec: 2400
+  daily_summary_cooldown_sec: 7200
+  observation_cooldown_sec: 900
+  idle_cooldown_sec: 300
+  idle_probability: 0.1
+  # Daily routine settings
+  day_start_hour: 6
+  evening_start_hour: 18
+  shutdown_hour: 22
+  # Safety settings
+  min_speak_gap_sec: 10
+  # Performance settings (Pi 5 6GB RAM)
+  pause_on_busy: true
+  max_concurrent_activities: 1

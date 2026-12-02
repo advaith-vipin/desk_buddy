@@ -59,6 +59,7 @@ class ArduinoCarController:
 
     def __init__(self):
         self._lock = threading.RLock()
+        self._serial_lock = threading.Lock()  # Separate lock for serial I/O
         self._state = CarState()
         self._serial: Optional[serial.Serial] = None
         self._command_queue: queue.PriorityQueue[tuple[int, float, Command]] = queue.PriorityQueue()
@@ -152,9 +153,13 @@ class ArduinoCarController:
         """Main worker loop: process command queue and maintain connection."""
         while not self._stop_event.is_set():
             try:
-                if not self._state.connected:
+                with self._lock:
+                    connected = self._state.connected
+                if not connected:
                     self._try_connect()
-                    if not self._state.connected:
+                    with self._lock:
+                        connected = self._state.connected
+                    if not connected:
                         time.sleep(1.0)
                         continue
 
@@ -164,11 +169,10 @@ class ArduinoCarController:
                 # Check for timeout
                 self._check_timeout()
 
-                # Read any responses
-                self._read_responses()
-
             except Exception as e:
                 logger.error(f"Car worker error: {e}")
+                import traceback
+                traceback.print_exc()
                 self._handle_disconnect(str(e))
 
             time.sleep(0.05)  # Small delay to prevent busy loop
@@ -189,30 +193,40 @@ class ArduinoCarController:
         if not port:
             return False
 
+        # Close any existing serial connection first
+        self._close_serial()
+
         try:
+            baudrate = config.get("car", "baud_rate", 9600)
+            if baudrate is None:
+                baudrate = 9600
             self._serial = serial.Serial(
                 port=port,
-                baudrate=config.get("car", "baud_rate", 9600),
+                baudrate=baudrate,
                 timeout=self.SERIAL_TIMEOUT,
                 write_timeout=1.0,
             )
-            time.sleep(2.0)  # Wait for Arduino reset
-            self._serial.reset_input_buffer()
-            self._serial.reset_output_buffer()
+            time.sleep(2.5)  # Wait for Arduino reset and startup message
+            if self._serial:
+                self._serial.reset_input_buffer()
+                self._serial.reset_output_buffer()
 
-            # Send a test command
-            self._serial.write(b"STATUS\n")
-            self._serial.flush()
-            time.sleep(0.2)
+                # Send a test command to verify connection
+                self._serial.write(b"STATUS\n")
+                self._serial.flush()
+                time.sleep(0.2)
 
-            response = self._serial.readline().decode("utf-8", errors="ignore").strip()
-            if "STATUS" in response or "OK" in response or "REMOTE" in response or "ARDUINO CAR READY" in response:
-                self._set_connected(True, port)
-                logger.info(f"Connected to Arduino on {port}")
-                return True
+                response = self._serial.readline().decode("utf-8", errors="ignore").strip()
+                if "STATUS" in response or "OK" in response or "REMOTE" in response or "ARDUINO CAR READY" in response:
+                    self._set_connected(True, port)
+                    logger.info(f"Connected to Arduino on {port}")
+                    return True
+                else:
+                    logger.warning(f"Arduino handshake failed: '{response}'")
+                    self._close_serial()
+                    return False
             else:
-                logger.warning(f"Arduino handshake failed: {response}")
-                self._close_serial()
+                logger.warning(f"Failed to open serial port {port}")
                 return False
 
         except Exception as e:
@@ -225,8 +239,9 @@ class ArduinoCarController:
         # First check config
         configured_port = config.get("car", "serial_port", "")
         if configured_port:
-            if self._test_port(configured_port):
-                return configured_port
+            # Skip auto-detection if port is explicitly configured
+            # (testing the port resets Arduino and causes issues with concurrent threads)
+            return configured_port
 
         # Auto-detect: look for common Arduino ports
         candidates = []
@@ -259,8 +274,14 @@ class ArduinoCarController:
         """Quick test if a port has an Arduino."""
         try:
             with serial.Serial(port, 9600, timeout=0.5) as ser:
-                time.sleep(0.5)
+                time.sleep(2.5)  # Wait for Arduino reset and startup
                 ser.reset_input_buffer()
+                # Check for startup message
+                for _ in range(10):
+                    line = ser.readline().decode("utf-8", errors="ignore").strip()
+                    if "ARDUINO CAR READY" in line:
+                        return True
+                    time.sleep(0.1)
                 ser.write(b"STATUS\n")
                 ser.flush()
                 time.sleep(0.2)
@@ -352,6 +373,8 @@ class ArduinoCarController:
                 return self._cmd_timed_move(args)
             elif name == "status":
                 return self._cmd_status()
+            elif name == "raw":
+                return self._cmd_raw(args)
             else:
                 return {"ok": False, "error": f"Unknown command: {name}"}
         except Exception as e:
@@ -363,16 +386,30 @@ class ArduinoCarController:
         """Send raw command and read response."""
         if not self._serial:
             return None
-        try:
-            self._serial.write((cmd + "\n").encode("utf-8"))
-            self._serial.flush()
-            time.sleep(0.05)
-            response = self._serial.readline().decode("utf-8", errors="ignore").strip()
-            return response
-        except Exception as e:
-            logger.error(f"Serial write failed: {e}")
-            self._handle_disconnect(str(e))
-            return None
+        with self._serial_lock:
+            try:
+                self._serial.reset_input_buffer()
+                self._serial.write((cmd + "\n").encode("utf-8"))
+                self._serial.flush()
+                # Wait for response - check in_waiting first to avoid blocking
+                deadline = time.monotonic() + 2.0  # 2 second total timeout
+                while time.monotonic() < deadline:
+                    if self._serial.in_waiting:
+                        response = self._serial.readline().decode("utf-8", errors="ignore").strip()
+                        if response:
+                            # Handle async timeout notification
+                            if "TIMEOUT: AUTO STOP" in response:
+                                self._set_moving(False)
+                                self._current_movement = None
+                                # Continue waiting for the actual command response
+                                continue
+                            return response
+                    time.sleep(0.02)
+                return None
+            except Exception as e:
+                logger.error(f"Serial write failed: {e}")
+                self._handle_disconnect(str(e))
+                return None
 
     def _cmd_stop(self) -> Dict[str, Any]:
         """Stop the car immediately."""
@@ -519,6 +556,32 @@ class ArduinoCarController:
             "arduino_response": response,
         }
 
+    def _cmd_raw(self, args: Dict) -> Dict[str, Any]:
+        """Execute a raw Arduino command directly."""
+        command = str(args.get("command") or "").strip().upper()
+        if not command:
+            return {"ok": False, "error": "No command specified."}
+
+        response = self._send_raw(command)
+        # Accept OK or STATUS in response as success
+        success = response and ("OK" in response or command == "STATUS" and "STATUS" in response or command in {"SENSORS", "IR"} and "IR:" in response)
+        if success:
+            # Update movement state based on command
+            if command in {"FORWARD", "BACKWARD", "LEFT", "RIGHT", "FORWARD_LEFT", "FORWARD_RIGHT", "BACKWARD_LEFT", "BACKWARD_RIGHT"}:
+                self._set_moving(True, command.lower())
+                self._current_movement = command.lower()
+                self._last_movement_start = time.monotonic()
+            elif command == "STOP":
+                self._set_moving(False)
+                self._current_movement = None
+            elif command.startswith("SPEED:"):
+                import re
+                match = re.search(r"SPEED\s+(\d+)", response)
+                if match:
+                    self._set_speed(int(match.group(1)))
+            return {"ok": True, "message": f"Raw command executed: {command}", "response": response}
+        return {"ok": False, "error": f"Raw command failed: {command}", "response": response}
+
     def _check_timeout(self) -> None:
         """Check if current movement has exceeded max time."""
         if self._current_movement and self._state.moving:
@@ -532,17 +595,18 @@ class ArduinoCarController:
         """Read any asynchronous responses from Arduino."""
         if not self._serial:
             return
-        try:
-            while self._serial.in_waiting:
-                line = self._serial.readline().decode("utf-8", errors="ignore").strip()
-                if line:
-                    logger.debug(f"Arduino: {line}")
-                    # Handle timeout notification from Arduino
-                    if "TIMEOUT: AUTO STOP" in line:
-                        self._set_moving(False)
-                        self._current_movement = None
-        except Exception:
-            pass
+        with self._serial_lock:
+            try:
+                while self._serial.in_waiting:
+                    line = self._serial.readline().decode("utf-8", errors="ignore").strip()
+                    if line:
+                        logger.debug(f"Arduino: {line}")
+                        # Handle timeout notification from Arduino
+                        if "TIMEOUT: AUTO STOP" in line:
+                            self._set_moving(False)
+                            self._current_movement = None
+            except Exception:
+                pass
 
 
 # Global instance

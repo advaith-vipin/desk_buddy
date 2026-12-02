@@ -3,6 +3,10 @@ const int A_1A = 6;
 const int B_1B = 9;
 const int B_1A = 10;
 
+const int IR_LEFT_PIN = A4;
+const int IR_RIGHT_PIN = A5;
+const int IR_THRESHOLD = 500;
+
 int speed = 250;
 
 unsigned long last_command_time = 0;
@@ -18,6 +22,8 @@ void setup() {
   pinMode(A_1A, OUTPUT);
   pinMode(B_1B, OUTPUT);
   pinMode(B_1A, OUTPUT);
+  pinMode(IR_LEFT_PIN, INPUT);
+  pinMode(IR_RIGHT_PIN, INPUT);
 
   stopMove();
   Serial.println("ARDUINO CAR READY");
@@ -164,6 +170,14 @@ void processSerialCommand(String cmd) {
     return;
   }
 
+  if (cmd == "SENSORS" || cmd == "IR") {
+    int leftVal = analogRead(IR_LEFT_PIN);
+    int rightVal = analogRead(IR_RIGHT_PIN);
+    bool wall = isWallDetected();
+    Serial.println("IR: LEFT=" + String(leftVal) + " RIGHT=" + String(rightVal) + " THRESHOLD=" + String(IR_THRESHOLD) + " WALL=" + String(wall ? "1" : "0"));
+    return;
+  }
+
   Serial.println("ERROR: UNKNOWN COMMAND: " + cmd);
 }
 
@@ -202,7 +216,18 @@ void checkCommandTimeout() {
   }
 }
 
+bool isWallDetected() {
+  int leftVal = analogRead(IR_LEFT_PIN);
+  int rightVal = analogRead(IR_RIGHT_PIN);
+  return (leftVal > IR_THRESHOLD) && (rightVal > IR_THRESHOLD);
+}
+
 void moveForward(int speed) {
+  if (isWallDetected()) {
+    Serial.println("BLOCKED: Both IR sensors detect obstacle - cannot move");
+    stopMove();
+    return;
+  }
   analogWrite(A_1B, 0);
   analogWrite(A_1A, speed);
   analogWrite(B_1B, speed);
@@ -231,6 +256,11 @@ void turnLeft(int speed) {
 }
 
 void moveLeft(int speed) {
+  if (isWallDetected()) {
+    Serial.println("BLOCKED: Both IR sensors detect obstacle - cannot move");
+    stopMove();
+    return;
+  }
   analogWrite(A_1B, 0);
   analogWrite(A_1A, speed);
   analogWrite(B_1B, 0);
@@ -238,6 +268,11 @@ void moveLeft(int speed) {
 }
 
 void moveRight(int speed) {
+  if (isWallDetected()) {
+    Serial.println("BLOCKED: Both IR sensors detect obstacle - cannot move");
+    stopMove();
+    return;
+  }
   analogWrite(A_1B, 0);
   analogWrite(A_1A, 0);
   analogWrite(B_1B, speed);

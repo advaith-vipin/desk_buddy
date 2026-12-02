@@ -6,6 +6,7 @@ The LLM gets tools to control the Arduino car:
 * ``car_set_speed`` - Set the car speed (0-250)
 * ``car_timed_move`` - Move for a specific duration
 * ``car_status`` - Get car connection and movement status
+* ``car_raw_command`` - Send any raw Arduino command directly (full control)
 """
 
 from __future__ import annotations
@@ -95,6 +96,20 @@ CAR_TOOL_DEFINITIONS: List[ToolDefinition] = [
         "Get the current car status: connection state, speed, movement state, and port.",
         _object_schema({}),
     ),
+    ToolDefinition(
+        "car_raw_command",
+        "Send any raw Arduino command directly for full low-level control. "
+        "Valid commands: FORWARD, BACKWARD, LEFT, RIGHT, FORWARD_LEFT, FORWARD_RIGHT, "
+        "BACKWARD_LEFT, BACKWARD_RIGHT, STOP, + (speed up), - (speed down), "
+        "SPEED:<0-250>, TIMED:<command>,<ms>, STATUS, SENSORS/IR (read IR sensors). "
+        "Use this for complex sequences or direct control not covered by other tools.",
+        _object_schema({
+            "command": {
+                "type": "string",
+                "description": "Raw Arduino command (e.g., 'FORWARD', 'SPEED:200', 'TIMED:F,1000', 'SENSORS')",
+            },
+        }, required=["command"]),
+    ),
 ]
 
 _TOOL_BY_NAME = {definition.name: definition for definition in CAR_TOOL_DEFINITIONS}
@@ -130,6 +145,8 @@ class CarToolExecutor:
                 return self._timed_move(args)
             elif name == "car_status":
                 return self._status()
+            elif name == "car_raw_command":
+                return self._raw_command(args)
             else:
                 return {"ok": False, "error": f"Unknown car tool '{name}'."}
         except Exception as exc:
@@ -194,6 +211,30 @@ class CarToolExecutor:
             "last_command": state.last_command,
             "message": f"Car is {'connected' if state.connected else 'disconnected'} on {state.port or 'unknown port'}. Speed: {state.speed}. Moving: {state.moving}.",
         }
+
+    def _raw_command(self, args: Dict[str, Any]) -> dict:
+        """Send a raw Arduino command directly."""
+        command = str(args.get("command") or "").strip().upper()
+        if not command:
+            return {"ok": False, "error": "No command specified."}
+
+        # Valid Arduino commands
+        valid_commands = {
+            "FORWARD", "BACKWARD", "LEFT", "RIGHT",
+            "FORWARD_LEFT", "FORWARD_RIGHT", "BACKWARD_LEFT", "BACKWARD_RIGHT",
+            "STOP", "+", "-", "STATUS", "SENSORS", "IR"
+        }
+        
+        # Check if it's a known command or a parameterized one
+        is_known = command in valid_commands
+        is_speed = command.startswith("SPEED:")
+        is_timed = command.startswith("TIMED:")
+        
+        if not (is_known or is_speed or is_timed):
+            return {"ok": False, "error": f"Unknown command: {command}. Valid: {', '.join(sorted(valid_commands))}, SPEED:<0-250>, TIMED:<cmd>,<ms>"}
+
+        result = self._controller.send_command("raw", {"command": command}, priority=10)
+        return result
 
 
 def get_car_tools() -> Optional[CarToolExecutor]:

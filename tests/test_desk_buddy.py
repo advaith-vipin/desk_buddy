@@ -363,7 +363,7 @@ class TestDueAnnouncement:
         buddy = DeskBuddy.__new__(DeskBuddy)
         buddy._pending_reminder_queue = _queue.Queue()
         spoken = []
-        buddy._speak = lambda text: spoken.append(text)
+        buddy._speak = lambda text, emotion=None: spoken.append(text)
         buddy._ui_callback = lambda event, payload: None
         return buddy, spoken
 

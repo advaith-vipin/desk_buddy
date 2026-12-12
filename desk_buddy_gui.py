@@ -26,6 +26,7 @@ os.environ.setdefault('QT_QPA_PLATFORM', 'xcb')
 
 import json
 import queue
+import random
 import re
 import shutil
 import sys
@@ -65,6 +66,7 @@ from desk_buddy.photos.store import PhotoInfo, PhotoStorageError, get_photo_stor
 from desk_buddy.photos.tools import DefaultPhotoAdapter
 from desk_buddy.utils.logging import logger
 from desk_buddy.vision.face_recognition import FaceDetector
+from desk_buddy.car.controller import get_car_controller
 from desk_buddy.vision.object_memory import (
     crop_detection,
     extract_object_name,
@@ -334,6 +336,7 @@ class DeskBuddyGUI:
 
         self._last_detections: List[dict] = []
         self._last_faces: List[dict] = []
+        self._last_known_face: bool = False
         self._state_lock = threading.Lock()
 
         # Watch mode state: tracks a watch in progress and whether we've
@@ -410,27 +413,22 @@ class DeskBuddyGUI:
         set_gui(self)
 
     def _ensure_face_visible(self) -> None:
-        """Ensure face window stays visible and camera stays running."""
+        """Ensure camera stays running. Face window visibility is managed separately."""
         if self._shutting_down:
             return
         
-        def _check_and_show():
+        def _check_and_restart_camera():
             try:
                 # Keep camera service running
                 svc = camera_service()
                 if not svc.is_open:
                     svc.start()
-                
-                # Keep face window visible
-                if self._face_window is not None and self._face_window.is_running():
-                    self._face_window.show()
-                    self._face_window.lift()
             except Exception as exc:
                 logger.debug(f"_ensure_face_visible: {exc}")
         
-        self._ui_call(_check_and_show)
+        self._ui_call(_check_and_restart_camera)
         
-        # Re-schedule
+        # Re-schedule every 5 seconds
         if not self._shutting_down:
             self.root.after(5000, self._ensure_face_visible)
 
@@ -586,10 +584,6 @@ class DeskBuddyGUI:
         providers_tab = ttk.Frame(notebook, padding=10)
         notebook.add(providers_tab, text="Providers")
         self._create_providers_tab(providers_tab)
-
-        companion_tab = ttk.Frame(notebook, padding=10)
-        notebook.add(companion_tab, text="Companion")
-        self._create_companion_tab(companion_tab)
 
         notebook.bind("<<NotebookTabChanged>>", self._on_notebook_tab_changed)
 
@@ -1038,230 +1032,6 @@ class DeskBuddyGUI:
             wraplength=820,
         ).pack(fill=tk.X, pady=(6, 0))
 
-    def _create_companion_tab(self, parent: ttk.Frame) -> None:
-        """Create the Companion system status and control tab."""
-        # Master enable/disable
-        master_frame = ttk.LabelFrame(parent, text="Companion System", padding=10)
-        master_frame.pack(fill=tk.X, pady=(0, 10))
-
-        self.companion_enabled_var = tk.BooleanVar(
-            value=config.get("companion", "enabled", True)
-        )
-        ttk.Checkbutton(
-            master_frame,
-            text="Enable Companion System",
-            variable=self.companion_enabled_var,
-            command=self._on_companion_toggle,
-        ).pack(anchor=tk.W)
-
-        # Status display
-        status_frame = ttk.LabelFrame(parent, text="Status", padding=10)
-        status_frame.pack(fill=tk.BOTH, expand=True, pady=(0, 10))
-
-        self.companion_status_text = tk.Text(
-            status_frame,
-            height=15,
-            state=tk.DISABLED,
-            bg="#f7f7f7",
-            font=("Consolas", 9),
-            wrap=tk.WORD,
-        )
-        self.companion_status_text.pack(fill=tk.BOTH, expand=True)
-
-        # Controls
-        control_frame = ttk.Frame(parent)
-        control_frame.pack(fill=tk.X)
-
-        ttk.Button(
-            control_frame,
-            text="Refresh Status",
-            command=self._refresh_companion_status,
-        ).pack(side=tk.LEFT, padx=(0, 6))
-
-        ttk.Button(
-            control_frame,
-            text="Trigger Morning Greeting",
-            command=self._trigger_morning_greeting,
-        ).pack(side=tk.LEFT, padx=6)
-
-        ttk.Button(
-            control_frame,
-            text="Trigger Evening Summary",
-            command=self._trigger_evening_summary,
-        ).pack(side=tk.LEFT, padx=6)
-
-        ttk.Button(
-            control_frame,
-            text="Trigger Science Fact",
-            command=self._trigger_science_fact,
-        ).pack(side=tk.LEFT, padx=6)
-
-        ttk.Button(
-            control_frame,
-            text="View Achievements",
-            command=self._show_achievements,
-        ).pack(side=tk.LEFT, padx=6)
-
-    def _refresh_companion_status(self) -> None:
-        """Refresh the companion status display."""
-        buddy = self.buddy
-        if buddy is None or not getattr(buddy, '_companion_initialized', False):
-            self._update_companion_text("Companion system not initialized.")
-            return
-
-        try:
-            companion = buddy._companion
-            if companion is None:
-                self._update_companion_text("Companion coordinator not available.")
-                return
-
-            status = companion.get_status()
-
-            lines = []
-            lines.append("=== COMPANION SYSTEM STATUS ===")
-            lines.append(f"Initialized: {status.get('initialized', False)}")
-            lines.append(f"Running: {status.get('running', False)}")
-            lines.append(f"System Busy: {status.get('system_busy', False)}")
-            lines.append("")
-
-            # Memory
-            mem = status.get('memory', {})
-            lines.append("--- MEMORY ---")
-            lines.append(f"Total memories: {mem.get('total', 0)} / {mem.get('capacity', 500)}")
-            for cat, count in mem.get('by_category', {}).items():
-                lines.append(f"  {cat}: {count}")
-            lines.append("")
-
-            # Personality
-            pers = status.get('personality', {})
-            lines.append("--- PERSONALITY ---")
-            for trait, value in pers.get('traits', {}).items():
-                lines.append(f"  {trait}: {value:.0%}")
-            lines.append(f"  Top interests: {', '.join(pers.get('top_interests', []))}")
-            lines.append(f"  Interactions: {pers.get('interaction_count', 0)}")
-            lines.append("")
-
-            # Curiosity
-            cur = status.get('curiosity', {})
-            lines.append("--- CURIOSITY ---")
-            lines.append(f"  Can ask: {cur.get('can_ask', False)}")
-            lines.append(f"  Pending question: {cur.get('pending', False)}")
-            lines.append(f"  Questions this hour: {cur.get('questions_this_hour', 0)}")
-            lines.append(f"  Cooldown remaining: {cur.get('cooldown_remaining', 0):.0f}s")
-            lines.append("")
-
-            # Activities
-            acts = status.get('activities', [])
-            lines.append("--- ACTIVITIES ---")
-            for act in acts:
-                lines.append(f"  {act['name']}: enabled={act['enabled']}, "
-                             f"next in {act['time_until_next']:.0f}s")
-            lines.append("")
-
-            # Daily
-            daily = status.get('daily', {})
-            lines.append("--- DAILY ROUTINES ---")
-            lines.append(f"  Day: {daily.get('day_number', 0)}")
-            lines.append(f"  Morning greeted: {daily.get('greeted_today', False)}")
-            lines.append(f"  Evening summarized: {daily.get('summarized_today', False)}")
-            lines.append("")
-
-            # Achievements
-            ach = status.get('achievements', {})
-            lines.append("--- ACHIEVEMENTS ---")
-            lines.append(f"  Unlocked: {ach.get('unlocked', 0)} / {ach.get('total', 0)} "
-                         f"({ach.get('percentage', 0)}%)")
-            for cat, counts in ach.get('by_category', {}).items():
-                lines.append(f"  {cat}: {counts['unlocked']}/{counts['total']}")
-
-            self._update_companion_text("\n".join(lines))
-
-        except Exception as exc:
-            logger.error("Failed to refresh companion status: %s", exc)
-            self._update_companion_text(f"Error refreshing status: {exc}")
-
-    def _update_companion_text(self, text: str) -> None:
-        """Update the companion status text widget."""
-        def _do_update():
-            self.companion_status_text.config(state=tk.NORMAL)
-            self.companion_status_text.delete(1.0, tk.END)
-            self.companion_status_text.insert(tk.END, text)
-            self.companion_status_text.config(state=tk.DISABLED)
-        self._ui_call(_do_update)
-
-    def _on_companion_toggle(self) -> None:
-        """Handle companion enable/disable toggle."""
-        enabled = self.companion_enabled_var.get()
-        config.set("companion", "enabled", enabled)
-        config.save()
-        buddy = self.buddy
-        if buddy is not None:
-            if enabled and not getattr(buddy, '_companion_initialized', False):
-                self._init_companion(buddy)
-            elif not enabled and getattr(buddy, '_companion_initialized', False):
-                buddy._companion.stop()
-                buddy._companion_initialized = False
-        self._refresh_companion_status()
-
-    def _trigger_morning_greeting(self) -> None:
-        """Manually trigger morning greeting."""
-        buddy = self.buddy
-        if buddy is not None and getattr(buddy, '_companion_initialized', False):
-            buddy._companion.daily.force_morning_greeting()
-            self._append("Desk Buddy: Triggered morning greeting.\n", "system")
-
-    def _trigger_evening_summary(self) -> None:
-        """Manually trigger evening summary."""
-        buddy = self.buddy
-        if buddy is not None and getattr(buddy, '_companion_initialized', False):
-            buddy._companion.daily.force_evening_summary()
-            self._append("Desk Buddy: Triggered evening summary.\n", "system")
-
-    def _trigger_science_fact(self) -> None:
-        """Manually trigger a science fact activity."""
-        buddy = self.buddy
-        if buddy is not None and getattr(buddy, '_companion_initialized', False):
-            buddy._companion.activities.trigger_activity("science_fact")
-            self._append("Desk Buddy: Triggered science fact.\n", "system")
-
-    def _show_achievements(self) -> None:
-        """Show achievements in a dialog."""
-        buddy = self.buddy
-        if buddy is None or not getattr(buddy, '_companion_initialized', False):
-            return
-
-        ach = buddy._companion.achievements
-        unlocked = ach.get_unlocked()
-        recent = ach.get_recent_unlocks(10)
-
-        dialog = tk.Toplevel(self.root)
-        dialog.title("Achievements")
-        dialog.geometry("500x400")
-        dialog.transient(self.root)
-
-        text = tk.Text(dialog, wrap=tk.WORD, font=("Consolas", 9))
-        text.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
-
-        lines = ["=== ACHIEVEMENTS ===", ""]
-        for a in recent:
-            tier_names = {1: "🥉 Bronze", 2: "🥈 Silver", 3: "🥇 Gold", 4: "💎 Platinum"}
-            tier = tier_names.get(a.tier, "⭐")
-            when = time.strftime("%Y-%m-%d %H:%M", time.localtime(a.unlocked_at))
-            lines.append(f"{tier} {a.name}")
-            lines.append(f"    {a.description}")
-            lines.append(f"    Unlocked: {when}")
-            lines.append("")
-
-        if not recent:
-            lines.append("No achievements unlocked yet.")
-            lines.append("")
-            lines.append(f"Progress: {ach.get_progress_summary()['unlocked']} / {ach.get_progress_summary()['total']}")
-
-        text.insert(tk.END, "\n".join(lines))
-        text.config(state=tk.DISABLED)
-
-        ttk.Button(dialog, text="Close", command=dialog.destroy).pack(pady=10)
-
     def _on_notebook_tab_changed(self, _event=None) -> None:
         try:
             tab = self.notebook.tab(self.notebook.select(), "text")
@@ -1271,8 +1041,6 @@ class DeskBuddyGUI:
             self._refresh_gallery(force=True)
         elif tab == "Providers":
             self._refresh_providers()
-        elif tab == "Companion":
-            self._refresh_companion_status()
 
     # --------------------------------------------------------------- status
     def _compute_status(self) -> Dict[str, str]:
@@ -2144,9 +1912,6 @@ class DeskBuddyGUI:
             buddy = self._create_buddy()
             buddy.start_background()
             
-            # Initialize companion system
-            self._init_companion(buddy)
-            
             self._buddy_init_error = ""
             logger.info("GUI: DeskBuddy components initialised")
         except Exception as exc:
@@ -2158,30 +1923,6 @@ class DeskBuddyGUI:
             # Auto-start listening if enabled in config
             if self._auto_start_listening:
                 self._ui_call(self._start_listening)
-
-    def _init_companion(self, buddy: DeskBuddy) -> None:
-        """Initialize companion system with GUI speak callback."""
-        try:
-            if config.get("companion", "enabled", True):
-                from desk_buddy.companion import get_companion_coordinator
-                
-                def speak_callback(text: str) -> None:
-                    """Callback for companion to speak text via GUI."""
-                    self._ui_call(self._append, f"Desk Buddy: {text}\n", "buddy")
-                    if buddy is not None and buddy.tts is not None:
-                        try:
-                            buddy._speak(text)
-                        except Exception:
-                            pass
-
-                companion = get_companion_coordinator()
-                companion.initialize(speak_callback)
-                companion.start()
-                logger.info("GUI: Companion system initialized and started")
-            else:
-                logger.info("GUI: Companion system disabled in config")
-        except Exception as exc:
-            logger.error("GUI: Failed to initialize companion system: %s", exc)
 
     def _ensure_buddy_blocking(self, timeout: float = 30.0) -> Optional[DeskBuddy]:
         self._buddy_ready.wait(timeout)
@@ -2218,67 +1959,48 @@ class DeskBuddyGUI:
         self._stop_requested = False
         self.start_btn.config(text="Stop Listening")
         self._set_status("Starting listening...")
-        threading.Thread(
-            target=self._listening_worker, name="gui-voice-loop", daemon=True
-        ).start()
-
-    def _listening_worker(self) -> None:
-        try:
-            buddy = self._ensure_buddy_blocking(60.0)
-            if buddy is None:
-                self._ui_call(
-                    self._append,
-                    "Desk Buddy: Voice components are not ready yet. "
-                    "Check the terminal log and try again.\n",
-                    "error",
-                )
-                return
-            if self._stop_requested:
-                return
-            if not getattr(buddy, "_running", False):
-                buddy.start_background()
-            if self._stop_requested:
-                buddy.stop()
-                return
-            self._ui_call(self._set_status, "Listening...")
-            buddy._run_loop()
-        except Exception as exc:
-            logger.error("Voice loop failed: %s", exc)
+        
+        # Switch to voice mode in config
+        config.set("audio", "input_mode", "voice")
+        config.save()
+        
+        # Update GUI radio button
+        self.var_input_mode.set("voice")
+        
+        buddy = self._ensure_buddy_blocking(60.0)
+        if buddy is None:
             self._ui_call(
                 self._append,
-                f"Desk Buddy: Voice loop error: {exc}\n",
+                "Desk Buddy: Voice components are not ready yet. "
+                "Check the terminal log and try again.\n",
                 "error",
             )
-        finally:
-            self._ui_call(self._on_listening_stopped)
+            self._listening = False
+            self.start_btn.config(text="Start Listening")
+            return
+        if not getattr(buddy, "_running", False):
+            buddy.start_background()
+        buddy.start_voice_loop()
+        self._ui_call(self._set_status, "Listening...")
 
     def _stop_listening(self) -> None:
         self._stop_requested = True
         self._listening = False
         self._mic_active = False
         self.start_btn.config(text="Start Listening")
-        self._set_status("Stopping listening...")
+        self._set_status("Switching to text mode...")
+        
+        # Switch to text mode in config
+        config.set("audio", "input_mode", "text")
+        config.save()
+        
+        # Update GUI radio button
+        self.var_input_mode.set("text")
+        
         buddy = self.buddy
         if buddy is not None:
-            threading.Thread(
-                target=self._stop_buddy_worker, args=(buddy,), daemon=True
-            ).start()
-        else:
-            self._set_status("Stopped listening")
-
-    def _stop_buddy_worker(self, buddy: DeskBuddy) -> None:
-        try:
-            buddy.stop()
-        except Exception as exc:
-            logger.debug("Error stopping buddy: %s", exc)
-        self._ui_call(self._on_listening_stopped)
-
-    def _on_listening_stopped(self) -> None:
-        self._listening = False
-        self._mic_active = False
-        self.start_btn.config(text="Start Listening")
-        if not self._shutting_down:
-            self._set_status("Stopped listening")
+            buddy.stop_voice_loop()
+        self._set_status("Text mode - type to chat")
 
     # --------------------------------------------------------- text input
     def _on_send_text(self, event=None) -> Optional[str]:
@@ -2405,6 +2127,16 @@ class DeskBuddyGUI:
             self.root.lift()
         except tk.TclError:
             pass
+        
+        # Start car autonomous mode when chat opens
+        try:
+            from desk_buddy.car.controller import get_car_controller
+            car_controller = get_car_controller()
+            if car_controller and car_controller.get_state().connected:
+                car_controller.send_command("face_detected", {})
+                logger.info("Car started - chat window opened")
+        except Exception as e:
+            logger.debug(f"Car start on chat open failed: {e}")
 
     def _toggle_chat_window(self) -> None:
         """Toggle main chat window visibility."""
@@ -2525,18 +2257,17 @@ class DeskBuddyGUI:
         self._set_status("Face window hidden (camera still running)")
 
     def _close_camera(self) -> None:
-        """Close the face window and release the shared camera."""
+        """Hide the face window (camera preview) but keep camera service running in background."""
         window = self._face_window
         if window is None or not window.is_running():
             self._face_window = None
-            self._set_status("Camera is already closed")
+            self._set_status("Camera preview is already closed")
             return
         try:
-            window.stop()
+            window.hide()
         except Exception as exc:
-            logger.debug("Error closing face window: %s", exc)
-        self._on_face_window_closed()
-        self._set_status("Camera closed")
+            logger.debug("Error hiding face window: %s", exc)
+        self._set_status("Camera preview hidden (camera still running in background)")
 
     # ---------------------------------------------------------------- cancel
     def _camera_tools(self):
@@ -2653,6 +2384,18 @@ class DeskBuddyGUI:
         self._face_detector = None
         if detector is None:
             return
+        
+        # Notify car controller that face detection stopped
+        try:
+            car_controller = get_car_controller()
+            with self._state_lock:
+                last_known = self._last_known_face
+                self._last_known_face = False
+            if last_known:
+                car_controller.send_command("face_lost", {})
+        except Exception as e:
+            logger.debug(f"Car controller notification failed: {e}")
+        
         detector.request_stop()
         threading.Thread(
             target=detector.stop, name="gui-face-stop", daemon=True
@@ -2662,6 +2405,28 @@ class DeskBuddyGUI:
     def _on_faces(self, faces: List[dict]) -> None:
         """FaceDetector callback (runs on the face-recognition thread)."""
         faces = list(faces or [])
+        
+        # Check if a known face (Aadi/Aami) is detected
+        known_face_detected = False
+        for face in faces:
+            candidate = str(face.get("label") or "")
+            if face.get("confident") and candidate in ("Aadi", "Aami"):
+                known_face_detected = True
+                break
+        
+        # Notify car controller of face state change
+        try:
+            car_controller = get_car_controller()
+            with self._state_lock:
+                last_known = self._last_known_face
+                self._last_known_face = known_face_detected
+            if known_face_detected and not last_known:
+                car_controller.send_command("face_detected", {})
+            elif not known_face_detected and last_known:
+                car_controller.send_command("face_lost", {})
+        except Exception as e:
+            logger.debug(f"Car controller notification failed: {e}")
+        
         with self._state_lock:
             self._last_faces = faces
         window = self._face_window
@@ -3345,6 +3110,121 @@ class DeskBuddyGUI:
             or "what item" in lowered
         ):
             return self._describe_scene()
+
+        # Face movement commands
+        move_response = self._face_movement_command(lowered)
+        if move_response is not None:
+            return move_response
+
+        # Car movement commands (fast path - bypass LLM)
+        car_response = self._car_command(lowered)
+        if car_response is not None:
+            return car_response
+
+        return None
+
+    def _car_command(self, lowered: str) -> Optional[str]:
+        """Handle car movement commands from chat - fast path."""
+        buddy = self.buddy
+        if buddy is None or buddy.car_tools is None:
+            return None
+
+        # Stop commands
+        if lowered in ("stop", "stop car", "halt", "brake"):
+            self._move_car("stop")
+            return "Stopping car."
+
+        # Movement commands
+        if "forward" in lowered and not any(w in lowered for w in ["back", "reverse", "left", "right"]):
+            if "forward left" in lowered or "diagonal left" in lowered:
+                self._move_car("forward_left")
+                return "Moving forward left."
+            elif "forward right" in lowered or "diagonal right" in lowered:
+                self._move_car("forward_right")
+                return "Moving forward right."
+            else:
+                self._move_car("forward")
+                return "Moving forward."
+        
+        if "backward" in lowered or "reverse" in lowered or "back up" in lowered:
+            if "backward left" in lowered or "reverse left" in lowered:
+                self._move_car("backward_left")
+                return "Moving backward left."
+            elif "backward right" in lowered or "reverse right" in lowered:
+                self._move_car("backward_right")
+                return "Moving backward right."
+            else:
+                self._move_car("backward")
+                return "Moving backward."
+
+        if "left" in lowered and not any(w in lowered for w in ["forward", "back", "reverse"]):
+            self._move_car("left")
+            return "Turning left."
+        
+        if "right" in lowered and not any(w in lowered for w in ["forward", "back", "reverse"]):
+            self._move_car("right")
+            return "Turning right."
+
+        # Speed commands
+        import re
+        speed_match = re.search(r'\b(speed|pace)\b.*\b(\d{1,3})\b', lowered)
+        if speed_match:
+            try:
+                speed = int(speed_match.group(2))
+                speed = max(0, min(250, speed))
+                result = buddy.car_tools.execute("car_set_speed", {"speed": speed}, user_message=lowered)
+                if result.get("ok"):
+                    return f"Car speed set to {speed}."
+            except (ValueError, IndexError):
+                pass
+
+        if "speed up" in lowered or "faster" in lowered:
+            state = buddy.car_controller.get_state() if hasattr(buddy, 'car_controller') else None
+            current = state.speed if state else 250
+            result = buddy.car_tools.execute("car_set_speed", {"speed": min(250, current + 50)}, user_message=lowered)
+            if result.get("ok"):
+                return "Car speed increased."
+
+        if "slow down" in lowered or "slower" in lowered:
+            state = buddy.car_controller.get_state() if hasattr(buddy, 'car_controller') else None
+            current = state.speed if state else 250
+            result = buddy.car_tools.execute("car_set_speed", {"speed": max(0, current - 50)}, user_message=lowered)
+            if result.get("ok"):
+                return "Car speed decreased."
+
+        # Status
+        if "car status" in lowered or "status car" in lowered:
+            result = buddy.car_tools.execute("car_status", {}, user_message=lowered)
+            if result.get("ok"):
+                return result.get("message", "Car status retrieved.")
+
+        return None
+
+    def _face_movement_command(self, lowered: str) -> Optional[str]:
+        """Handle face/eye movement commands from chat."""
+        if not self._face_window or not self._face_window.is_running():
+            return None
+
+        if "look left" in lowered or "move left" in lowered:
+            self._ui_call(lambda: self._face_window.look_at(-1.0, 0.0))
+            return "Looking left."
+        if "look right" in lowered or "move right" in lowered:
+            self._ui_call(lambda: self._face_window.look_at(1.0, 0.0))
+            return "Looking right."
+        if "look up" in lowered or "move up" in lowered:
+            self._ui_call(lambda: self._face_window.look_at(0.0, -1.0))
+            return "Looking up."
+        if "look down" in lowered or "move down" in lowered:
+            self._ui_call(lambda: self._face_window.look_at(0.0, 1.0))
+            return "Looking down."
+        if "look center" in lowered or lowered in ("center", "reset", "look straight"):
+            self._ui_call(lambda: self._face_window.look_at(0.0, 0.0))
+            return "Looking center."
+        if "look around" in lowered or "scan" in lowered:
+            x = random.uniform(-0.8, 0.8)
+            y = random.uniform(-0.5, 0.5)
+            self._ui_call(lambda: self._face_window.look_at(x, y))
+            return "Scanning around."
         return None
 
     def _describe_scene(self) -> str:
@@ -3667,9 +3547,25 @@ class DeskBuddyGUI:
 
 
 def main() -> None:
+    # This is kept for backward compatibility but the actual entry point
+    # is now in the if __name__ == "__main__" block with signal handling
     app = DeskBuddyGUI()
     app.run()
 
 
 if __name__ == "__main__":
-    main()
+    import signal
+    import sys
+    
+    app_instance = None
+    
+    def signal_handler(signum, frame):
+        # Trigger graceful shutdown by calling the WM_DELETE_WINDOW handler
+        if app_instance is not None:
+            app_instance.root.after(0, app_instance._on_main_close)
+    
+    signal.signal(signal.SIGINT, signal_handler)
+    signal.signal(signal.SIGTERM, signal_handler)
+    
+    app_instance = DeskBuddyGUI()
+    app_instance.run()

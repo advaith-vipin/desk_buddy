@@ -352,7 +352,8 @@ class FaceDetector:
         # stop() may have been called while the model was loading. Never
         # reopen the shared camera in that case.
         if not self._running or token != self._run_token:
-            self._release_model()
+            if self._model_lease:
+                self._model_lease.release()
             return
         self.svc.start()
         while self._running and token == self._run_token:
@@ -378,7 +379,8 @@ class FaceDetector:
                 and time.monotonic() < deadline
             ):
                 time.sleep(0.02)
-        self._release_model()
+        if self._model_lease:
+            self._model_lease.release()
 
     def _detect_and_recognize(self, frame) -> List[dict]:
         """Detect face (fast Haar cascade) every frame, recognize (slow ArcFace) at lower rate."""

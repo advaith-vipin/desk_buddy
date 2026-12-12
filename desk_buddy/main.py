@@ -1,4 +1,6 @@
 """Main voice loop for Desk Buddy."""
+import warnings
+warnings.filterwarnings("ignore", category=FutureWarning, module="insightface")
 import difflib
 import random
 import re
@@ -27,7 +29,6 @@ from desk_buddy.tools.camera_tools import CameraToolExecutor, DefaultCameraHost,
 from desk_buddy.tools.car_tools import get_car_tools
 from desk_buddy.vision.object_parser import parse_object_request
 from desk_buddy.models.manager import get_model_manager
-from desk_buddy.companion import get_companion_coordinator
 from desk_buddy.utils.config import config
 from desk_buddy.utils.logging import state_logger, logger, setup_logging
 
@@ -169,6 +170,8 @@ class DeskBuddy:
         self.search = get_search()
 
         self._running = False
+        self._voice_loop_running = False
+        self._block_mode = False
         self._turn_lock = threading.Lock()
         self._pending_reminder_queue = queue.Queue()
         self._ui_callback = ui_callback
@@ -275,10 +278,6 @@ class DeskBuddy:
         self._detection_stop_event = threading.Event()
         self._detection_lease = None
 
-        # Companion system
-        self._companion = get_companion_coordinator()
-        self._companion_initialized = False
-
     def _emit(self, event: str, payload: Optional[str] = None) -> None:
         """Notify the UI (GUI or CLI) about loop events."""
         callback = getattr(self, '_ui_callback', None)
@@ -308,9 +307,6 @@ class DeskBuddy:
         # Initialize components
         self._init_components()
 
-        # Initialize companion system
-        self._init_companion()
-
         # Start scheduler
         self.scheduler.start()
 
@@ -321,17 +317,18 @@ class DeskBuddy:
         self._start_continuous_detection()
 
         self._running = True
+        self._block_mode = block
         set_buddy(self)
         logger.info("Desk Buddy started. Say something!")
 
         # Main loop
         if block:
+            self._voice_loop_running = True
             self._run_loop()
 
     def start_background(self) -> None:
         """Initialize components and mark running without blocking (for GUI thread)."""
         self._init_components()
-        self._init_companion()
         try:
             self.scheduler.start()
         except Exception:
@@ -345,6 +342,20 @@ class DeskBuddy:
         
         self._running = True
         set_buddy(self)
+
+    def start_voice_loop(self) -> None:
+        """Start the voice loop in a background thread (for GUI)."""
+        if self._voice_loop_running:
+            return
+        if not self._running:
+            self.start_background()
+        self._voice_loop_running = True
+        threading.Thread(target=self._run_loop, name="voice-loop", daemon=True).start()
+
+    def stop_voice_loop(self) -> None:
+        """Stop the voice loop (for GUI - switches to text mode)."""
+        self._voice_loop_running = False
+        # The _run_loop will exit on its next iteration when it sees _voice_loop_running is False
 
     def _init_components(self) -> None:
         """Initialize all components."""
@@ -371,30 +382,6 @@ class DeskBuddy:
         self._start_model_warmup()
 
         logger.info("All components initialized")
-
-    def _init_companion(self) -> None:
-        """Initialize and start the companion system."""
-        if getattr(self, '_companion_initialized', False):
-            return
-
-        def speak_callback(text: str) -> None:
-            """Callback for companion to speak text."""
-            if self._running and not self._turn_lock.locked():
-                try:
-                    self._speak(text)
-                except Exception as exc:
-                    logger.debug("Companion speak callback failed: %s", exc)
-
-        try:
-            if config.get("companion", "enabled", True):
-                self._companion.initialize(speak_callback)
-                self._companion.start()
-                self._companion_initialized = True
-                logger.info("Companion system initialized and started")
-            else:
-                logger.info("Companion system disabled in config")
-        except Exception as exc:
-            logger.error("Failed to initialize companion system: %s", exc)
 
     def _start_model_warmup(self) -> None:
         """Pre-warm LLM and vision models in background for low-latency first response."""
@@ -537,13 +524,6 @@ class DeskBuddy:
                         # Update camera tools with latest detections
                         if self.camera_tools and self.camera_tools.host:
                             self.camera_tools.host.run_detection(frame)
-
-                        # Process detections for companion curiosity
-                        if (getattr(self, '_companion_initialized', False) and self._companion is not None
-                                and not self._companion._system_busy):
-                            curiosity_response = self._companion.process_camera_detections(detections, frame)
-                            if curiosity_response and self._companion.can_speak_now():
-                                self._speak(curiosity_response)
                     except Exception as exc:
                         logger.debug(f"Continuous detection error: {exc}")
                 
@@ -568,10 +548,15 @@ class DeskBuddy:
         last_mic_warning = 0.0
         first_turn = True
 
-        while self._running:
+        while self._running and self._voice_loop_running:
             try:
                 # Check for pending reminders to announce
                 self._process_pending_reminders()
+
+                # Check input mode - if text mode, skip listening and sleep
+                if config.get("audio", "input_mode", "voice") == "text":
+                    time.sleep(0.5)
+                    continue
 
                 # LISTEN & CAPTURE
                 self._emit('listening')
@@ -637,10 +622,6 @@ class DeskBuddy:
                 if (self.handler.has_pending_title() or self.handler.has_pending_one_time() or self.handler.has_pending_clarify() or self.handler.has_pending_update_value()) and text.strip():
                     self._emit('input', text.strip())
                     
-                    # Notify companion system we're busy
-                    if getattr(self, '_companion_initialized', False) and self._companion is not None:
-                        self._companion.set_system_busy(True)
-                    
                     self._emit('thinking')
                     state_logger.set_state('THINKING')
                     t_think = time.monotonic()
@@ -651,20 +632,11 @@ class DeskBuddy:
                         self._emit('output', response)
                         self._speak_if_needed(response)
 
-                    # Record interaction for companion
-                    if getattr(self, '_companion_initialized', False) and self._companion is not None:
-                        self._companion.record_user_interaction(text.strip())
-                        self._companion.set_system_busy(False)
-
                     time.sleep(config.get('audio', 'cooldown_ms', 300) / 1000.0)
                     continue
 
                 if confidence < 0.3 and len(text.strip().split()) <= 2:
                     self._emit('input', text.strip())
-                    
-                    # Notify companion system we're busy
-                    if getattr(self, '_companion_initialized', False) and self._companion is not None:
-                        self._companion.set_system_busy(True)
                     
                     repaired = self._repair_garbled_text(text.strip(), confidence)
                     if repaired:
@@ -676,19 +648,10 @@ class DeskBuddy:
                         self._emit('output', response)
                         self._speak_if_needed(response)
 
-                    # Record interaction for companion
-                    if getattr(self, '_companion_initialized', False) and self._companion is not None:
-                        self._companion.record_user_interaction(text.strip())
-                        self._companion.set_system_busy(False)
-
                     time.sleep(config.get('audio', 'cooldown_ms', 300) / 1000.0)
                     continue
 
                 self._emit('input', text.strip())
-
-                # THINK - notify companion system we're busy
-                if getattr(self, '_companion_initialized', False) and self._companion is not None:
-                    self._companion.set_system_busy(True)
 
                 self._emit('thinking')
                 state_logger.set_state('THINKING')
@@ -702,10 +665,8 @@ class DeskBuddy:
                     self._emit('output', response)
                     self._speak_if_needed(response)
 
-                # Record interaction for companion personality development
-                if getattr(self, '_companion_initialized', False) and self._companion is not None:
-                    self._companion.record_user_interaction(text.strip())
-                    self._companion.set_system_busy(False)
+                # Restart car autonomous mode after any interaction
+                self._restart_car_if_stopped()
 
                 # COOLDOWN before next listen
                 time.sleep(config.get('audio', 'cooldown_ms', 300) / 1000.0)
@@ -718,7 +679,19 @@ class DeskBuddy:
                 state_logger.set_state('ERROR')
                 time.sleep(1.0)
 
-        self.stop()
+        # Only call stop() if we're in block mode (CLI) and the loop ended
+        # In GUI mode (_block_mode=False), we just exited voice mode, don't stop everything
+        if self._block_mode:
+            self.stop()
+
+    def _restart_car_if_stopped(self) -> None:
+        """Restart car autonomous mode if it was stopped."""
+        car_controller = getattr(self, 'car_controller', None)
+        if car_controller is not None:
+            state = car_controller.get_state()
+            if state.connected and not state.autonomous_mode and state.moving is False:
+                # Car is connected but not in autonomous mode - restart it
+                car_controller.send_command("face_detected", {})
 
     def _process_text(self, text: str, confidence: float = 1.0,
                       stream_speech: bool = False) -> str:
@@ -765,14 +738,7 @@ class DeskBuddy:
             return car_response
 
         # Curiosity: when Desk Buddy is waiting for the user to name an
-        # unfamiliar object, save the object name ("That's a battery" -> battery).
-        # First check companion curiosity system
-        if (getattr(self, '_companion_initialized', False) and self._companion is not None
-                and self._companion.curiosity is not None
-                and self._companion.curiosity.has_pending_question()):
-            curiosity_reply = self._companion.handle_curiosity_answer(cleaned)
-            if curiosity_reply is not None:
-                return curiosity_reply
+         # unfamiliar object, save the object name ("That's a battery" -> battery).
 
         curiosity_handler = getattr(self, 'curiosity_response_handler', None)
         if curiosity_handler is not None:
@@ -1078,10 +1044,6 @@ class DeskBuddy:
         lowered = text.lower().strip()
         if not lowered:
             return None
-
-        # Notify companion about car command for achievements
-        if getattr(self, '_companion_initialized', False) and self._companion is not None:
-            self._companion.handle_car_command(text)
 
         # Stop command - highest priority, handle immediately for safety
         stop_patterns = [
@@ -2281,14 +2243,6 @@ class DeskBuddy:
         self._running = False
         set_buddy(None)
 
-        # Stop companion system
-        try:
-            if getattr(self, '_companion_initialized', False) and self._companion is not None:
-                self._companion.stop()
-                logger.info("Companion system stopped")
-        except Exception as exc:
-            logger.debug("Error stopping companion: %s", exc)
-
         # Stop continuous detection
         self._stop_continuous_detection()
 
@@ -2358,6 +2312,14 @@ class DeskBuddy:
 def main():
     """Main entry point."""
     import sys
+    import signal
+    
+    def signal_handler(signum, frame):
+        sys.exit(0)
+    
+    signal.signal(signal.SIGINT, signal_handler)
+    signal.signal(signal.SIGTERM, signal_handler)
+    
     if '--cli' in sys.argv:
         setup_logging(config.get('logging', 'level', 'INFO'))
 

@@ -67,6 +67,8 @@ class ArduinoCarController:
         self._initial_connect = True
         self._reconnect_attempts = 0
         self._max_reconnect_attempts = 10
+        self._configured_port_failures = 0
+        self._max_configured_port_failures = 5
 
     def add_state_callback(self, callback: callable) -> None:
         """Add a callback for state changes."""
@@ -165,6 +167,10 @@ class ArduinoCarController:
                 with self._lock:
                     connected = self._state.connected
                 if not connected:
+                    # Check if we've exceeded max configured port failures
+                    if self._configured_port_failures >= self._max_configured_port_failures:
+                        logger.error(f"Max configured port failures ({self._max_configured_port_failures}) reached. Stopping connection attempts.")
+                        break
                     self._try_connect()
                     with self._lock:
                         connected = self._state.connected
@@ -185,6 +191,12 @@ class ArduinoCarController:
         """Background reconnection loop with exponential backoff."""
         while not self._stop_event.is_set():
             if not self._state.connected and not self._stop_event.is_set():
+                # Check if we've exceeded max configured port failures
+                if self._configured_port_failures >= self._max_configured_port_failures:
+                    logger.error(f"Max configured port failures ({self._max_configured_port_failures}) reached. Stopping reconnection attempts.")
+                    self._set_connected(False, error=f"Arduino not found on configured port after {self._max_configured_port_failures} attempts")
+                    break
+                
                 if self._reconnect_attempts >= self._max_reconnect_attempts:
                     logger.warning("Max reconnect attempts reached, waiting longer...")
                     time.sleep(10)
@@ -197,6 +209,7 @@ class ArduinoCarController:
             else:
                 if self._state.connected:
                     self._reconnect_attempts = 0
+                    self._configured_port_failures = 0
                 time.sleep(0.1)
 
     def _try_connect(self) -> bool:
@@ -277,8 +290,15 @@ class ArduinoCarController:
         configured_port = config.get("car", "serial_port", "")
         if configured_port:
             if self._test_port(configured_port):
+                self._configured_port_failures = 0
                 return configured_port
-            logger.warning(f"Configured port {configured_port} failed test, searching...")
+            
+            self._configured_port_failures += 1
+            if self._configured_port_failures >= self._max_configured_port_failures:
+                logger.error(f"Configured port {configured_port} failed test after {self._max_configured_port_failures} attempts. Stopping port search.")
+                return None
+            
+            logger.warning(f"Configured port {configured_port} failed test (attempt {self._configured_port_failures}/{self._max_configured_port_failures}), searching...")
             return None
 
         candidates = []

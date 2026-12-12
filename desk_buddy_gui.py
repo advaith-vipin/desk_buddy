@@ -2400,6 +2400,14 @@ class DeskBuddyGUI:
         threading.Thread(
             target=detector.stop, name="gui-face-stop", daemon=True
         ).start()
+        
+        # Also stop the camera service
+        try:
+            from desk_buddy.camera_service import camera_service
+            camera_service().stop()
+        except Exception as e:
+            logger.debug(f"Camera service stop failed: {e}")
+        
         self._refresh_status_now()
 
     def _on_faces(self, faces: List[dict]) -> None:
@@ -2453,6 +2461,9 @@ class DeskBuddyGUI:
                 break
         if not label:
             return
+
+        # Stop face detection after recognizing a known face
+        self._ui_call(self._stop_face_detection)
 
         # Requirement: the chat opens when Aami or Aadi is detected. The
         # face window stays visible; only the main window is revealed.

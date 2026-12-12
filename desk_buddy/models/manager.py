@@ -617,7 +617,7 @@ def _build_manager() -> ModelManager:
         _unload_face,
         "InsightFace face recognition",
         retry_cooldown_sec=30.0,
-        idle_unload_sec=60.0,
+        idle_unload_sec=0.0,
     )
     try:
         llm_idle = float(config.get("llm", "idle_unload_sec", 300))

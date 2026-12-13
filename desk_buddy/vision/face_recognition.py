@@ -301,6 +301,11 @@ class FaceDetector:
         # but ONLY when a face is detected
         self.recognition_interval_sec = max(0.05, float(cfg.get("recognition_interval_sec", _RECOGNITION_INTERVAL_SEC)))
 
+        # Haar cascade parameters (tunable for better detection)
+        self.haar_scale_factor = float(cfg.get("haar_scale_factor", 1.1))
+        self.haar_min_neighbors = int(cfg.get("haar_min_neighbors", 5))
+        self.haar_min_size = tuple(cfg.get("haar_min_size", [60, 60]))
+
         self._history: list[tuple[str, float, float]] = []
         self._last_recognition_time = 0.0
         self._last_face_box = None
@@ -420,14 +425,20 @@ class FaceDetector:
         try:
             gray = cv2.cvtColor(frame, cv2.COLOR_RGB2GRAY)
             faces = _DETECTOR.detectMultiScale(
-                gray, scaleFactor=1.1, minNeighbors=5, minSize=(60, 60)
+                gray,
+                scaleFactor=self.haar_scale_factor,
+                minNeighbors=self.haar_min_neighbors,
+                minSize=self.haar_min_size,
             )
             if len(faces) == 0:
+                logger.debug("Haar cascade: no faces detected")
                 return None
             # Return largest face
             largest = max(faces, key=lambda f: f[2] * f[3])
+            logger.debug(f"Haar cascade: detected face at {largest}")
             return tuple(largest)  # (x, y, w, h)
-        except Exception:
+        except Exception as e:
+            logger.error(f"Haar cascade detection error: {e}")
             return None
 
     def _recognize_once(self, frame, face_box) -> List[dict]:

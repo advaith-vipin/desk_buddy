@@ -156,6 +156,10 @@ face_recognition:
   database: ./Face_Project/trained_faces.pkl
   weights: ./Face_Project/arcface_r50/arcface_r50.safetensors
   cascade: /usr/share/opencv4/haarcascades/haarcascade_frontalface_default.xml
+  # Haar cascade detection parameters
+  haar_scale_factor: 1.1
+  haar_min_neighbors: 3
+  haar_min_size: [40, 40]
 companion:
   enabled: true
   memory_max_items: 500

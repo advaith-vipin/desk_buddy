@@ -1,0 +1,12 @@
+{
+ "last_morning_greeting": 0.0,
+ "last_evening_summary": 1796949973.0266523,
+ "last_shutdown_goodbye": 0.0,
+ "day_start_hour": 6,
+ "evening_start_hour": 18,
+ "shutdown_hour": 22,
+ "greeted_today": false,
+ "summarized_today": true,
+ "day_number": 4,
+ "last_day_date": "2026-12-10"
+}

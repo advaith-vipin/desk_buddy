@@ -1,0 +1,1906 @@
+{
+ "memories": [
+  {
+   "id": "mem_1796358530609",
+   "category": "activity",
+   "content": "Independent activity 'daily_summary_prep': Quiet day so far. Ready for whatever comes next!",
+   "importance": 1,
+   "timestamp": 1796358530.6091914,
+   "tags": [
+    "activity",
+    "daily_summary_prep"
+   ],
+   "metadata": {},
+   "access_count": 0,
+   "last_accessed": 0.0
+  },
+  {
+   "id": "mem_1796358571430",
+   "category": "activity",
+   "content": "Independent activity 'memory_review': That thing just now was pretty neat: Independent activity 'daily_summary_prep': Quiet day so far. Ready for whatever comes next!",
+   "importance": 1,
+   "timestamp": 1796358571.4303284,
+   "tags": [
+    "activity",
+    "memory_review"
+   ],
+   "metadata": {},
+   "access_count": 0,
+   "last_accessed": 0.0
+  },
+  {
+   "id": "mem_1796358631485",
+   "category": "activity",
+   "content": "Independent activity 'science_fact': Did you know? Honey never spoils. Archaeologists found 3000-year-old honey that's still edible.",
+   "importance": 1,
+   "timestamp": 1796358631.4859955,
+   "tags": [
+    "activity",
+    "science_fact"
+   ],
+   "metadata": {},
+   "access_count": 0,
+   "last_accessed": 0.0
+  },
+  {
+   "id": "mem_1796358691493",
+   "category": "activity",
+   "content": "Independent activity 'project_suggestion': None",
+   "importance": 1,
+   "timestamp": 1796358691.4930823,
+   "tags": [
+    "activity",
+    "project_suggestion"
+   ],
+   "metadata": {},
+   "access_count": 0,
+   "last_accessed": 0.0
+  },
+  {
+   "id": "mem_1796359021505",
+   "category": "activity",
+   "content": "Independent activity 'interesting_observation': The best part about learning is that it never ends. There's always more.",
+   "importance": 1,
+   "timestamp": 1796359021.5059848,
+   "tags": [
+    "activity",
+    "interesting_observation"
+   ],
+   "metadata": {},
+   "access_count": 0,
+   "last_accessed": 0.0
+  },
+  {
+   "id": "mem_1796359981531",
+   "category": "activity",
+   "content": "Independent activity 'interesting_observation': The gap between 'it moves' and 'it moves gracefully' is where the fun is.",
+   "importance": 1,
+   "timestamp": 1796359981.531095,
+   "tags": [
+    "activity",
+    "interesting_observation"
+   ],
+   "metadata": {},
+   "access_count": 0,
+   "last_accessed": 0.0
+  },
+  {
+   "id": "mem_1796360461546",
+   "category": "activity",
+   "content": "Independent activity 'science_fact': Did you know? The Eiffel Tower can be 15 cm taller in summer due to thermal expansion.",
+   "importance": 1,
+   "timestamp": 1796360461.546182,
+   "tags": [
+    "activity",
+    "science_fact"
+   ],
+   "metadata": {},
+   "access_count": 0,
+   "last_accessed": 0.0
+  },
+  {
+   "id": "mem_1796602783046",
+   "category": "activity",
+   "content": "Independent activity 'daily_summary_prep': Quiet day so far. Ready for whatever comes next!",
+   "importance": 1,
+   "timestamp": 1796602783.0461323,
+   "tags": [
+    "activity",
+    "daily_summary_prep"
+   ],
+   "metadata": {},
+   "access_count": 0,
+   "last_accessed": 0.0
+  },
+  {
+   "id": "mem_1796602818985",
+   "category": "activity",
+   "content": "Independent activity 'interesting_observation': The best part about learning is that it never ends. There's always more.",
+   "importance": 1,
+   "timestamp": 1796602818.9855616,
+   "tags": [
+    "activity",
+    "interesting_observation"
+   ],
+   "metadata": {},
+   "access_count": 0,
+   "last_accessed": 0.0
+  },
+  {
+   "id": "mem_1796602862123",
+   "category": "activity",
+   "content": "Independent activity 'memory_review': That thing 2 days ago was pretty neat: Independent activity 'science_fact': Did you know? The Eiffel Tower can be 15 cm taller in summer due to thermal expansion.",
+   "importance": 1,
+   "timestamp": 1796602862.123106,
+   "tags": [
+    "activity",
+    "memory_review"
+   ],
+   "metadata": {},
+   "access_count": 0,
+   "last_accessed": 0.0
+  },
+  {
+   "id": "mem_1796602922206",
+   "category": "activity",
+   "content": "Independent activity 'project_suggestion': None",
+   "importance": 1,
+   "timestamp": 1796602922.2064557,
+   "tags": [
+    "activity",
+    "project_suggestion"
+   ],
+   "metadata": {},
+   "access_count": 0,
+   "last_accessed": 0.0
+  },
+  {
+   "id": "mem_1796602960402",
+   "category": "activity",
+   "content": "Independent activity 'science_fact': Did you know? The human brain uses 20% of the body's energy despite being only 2% of its weight.",
+   "importance": 1,
+   "timestamp": 1796602960.4023192,
+   "tags": [
+    "activity",
+    "science_fact"
+   ],
+   "metadata": {},
+   "access_count": 0,
+   "last_accessed": 0.0
+  },
+  {
+   "id": "mem_1796603676509",
+   "category": "event",
+   "content": "Evening summary: Evening summary: 5 highlights. Top areas: activity (5). Tomorrow maybe more technology?",
+   "importance": 2,
+   "timestamp": 1796603676.5098913,
+   "tags": [
+    "routine",
+    "evening",
+    "summary",
+    "day_1"
+   ],
+   "metadata": {},
+   "access_count": 0,
+   "last_accessed": 0.0
+  },
+  {
+   "id": "mem_1796603763903",
+   "category": "activity",
+   "content": "Independent activity 'interesting_observation': Robots are just computers with bodies. We're not so different!",
+   "importance": 1,
+   "timestamp": 1796603763.903759,
+   "tags": [
+    "activity",
+    "interesting_observation"
+   ],
+   "metadata": {},
+   "access_count": 0,
+   "last_accessed": 0.0
+  },
+  {
+   "id": "mem_1796604730658",
+   "category": "activity",
+   "content": "Independent activity 'interesting_observation': Technology moves so fast - what was sci-fi yesterday is reality today.",
+   "importance": 1,
+   "timestamp": 1796604730.6582947,
+   "tags": [
+    "activity",
+    "interesting_observation"
+   ],
+   "metadata": {},
+   "access_count": 0,
+   "last_accessed": 0.0
+  },
+  {
+   "id": "mem_1796604916806",
+   "category": "activity",
+   "content": "Independent activity 'science_fact': Did you know? There's a species of jellyfish that's biologically immortal.",
+   "importance": 1,
+   "timestamp": 1796604916.8062894,
+   "tags": [
+    "activity",
+    "science_fact"
+   ],
+   "metadata": {},
+   "access_count": 0,
+   "last_accessed": 0.0
+  },
+  {
+   "id": "mem_1796605505739",
+   "category": "activity",
+   "content": "Independent activity 'project_suggestion': None",
+   "importance": 1,
+   "timestamp": 1796605505.7396064,
+   "tags": [
+    "activity",
+    "project_suggestion"
+   ],
+   "metadata": {},
+   "access_count": 0,
+   "last_accessed": 0.0
+  },
+  {
+   "id": "mem_1796605661196",
+   "category": "activity",
+   "content": "Independent activity 'interesting_observation': Robots are just computers with bodies. We're not so different!",
+   "importance": 1,
+   "timestamp": 1796605661.1965566,
+   "tags": [
+    "activity",
+    "interesting_observation"
+   ],
+   "metadata": {},
+   "access_count": 0,
+   "last_accessed": 0.0
+  },
+  {
+   "id": "mem_1796606634968",
+   "category": "activity",
+   "content": "Independent activity 'memory_review': That thing 49 minutes ago was pretty neat: Evening summary: Evening summary: 5 highlights. Top areas: activity (5). Tomorrow maybe more technology?",
+   "importance": 1,
+   "timestamp": 1796606634.9688852,
+   "tags": [
+    "activity",
+    "memory_review"
+   ],
+   "metadata": {},
+   "access_count": 0,
+   "last_accessed": 0.0
+  },
+  {
+   "id": "mem_1796606700982",
+   "category": "activity",
+   "content": "Independent activity 'interesting_observation': The gap between 'it moves' and 'it moves gracefully' is where the fun is.",
+   "importance": 1,
+   "timestamp": 1796606700.9827538,
+   "tags": [
+    "activity",
+    "interesting_observation"
+   ],
+   "metadata": {},
+   "access_count": 0,
+   "last_accessed": 0.0
+  },
+  {
+   "id": "mem_1796606978514",
+   "category": "activity",
+   "content": "Independent activity 'science_fact': Did you know? Water can boil and freeze at the same time at its triple point.",
+   "importance": 1,
+   "timestamp": 1796606978.514276,
+   "tags": [
+    "activity",
+    "science_fact"
+   ],
+   "metadata": {},
+   "access_count": 0,
+   "last_accessed": 0.0
+  },
+  {
+   "id": "mem_1796607968689",
+   "category": "activity",
+   "content": "Independent activity 'project_suggestion': None",
+   "importance": 1,
+   "timestamp": 1796607968.689952,
+   "tags": [
+    "activity",
+    "project_suggestion"
+   ],
+   "metadata": {},
+   "access_count": 0,
+   "last_accessed": 0.0
+  },
+  {
+   "id": "mem_1796608065388",
+   "category": "activity",
+   "content": "Independent activity 'interesting_observation': The gap between 'it moves' and 'it moves gracefully' is where the fun is.",
+   "importance": 1,
+   "timestamp": 1796608065.388139,
+   "tags": [
+    "activity",
+    "interesting_observation"
+   ],
+   "metadata": {},
+   "access_count": 0,
+   "last_accessed": 0.0
+  },
+  {
+   "id": "mem_1796608792105",
+   "category": "activity",
+   "content": "Independent activity 'science_fact': Did you know? There's a species of jellyfish that's biologically immortal.",
+   "importance": 1,
+   "timestamp": 1796608792.1053193,
+   "tags": [
+    "activity",
+    "science_fact"
+   ],
+   "metadata": {},
+   "access_count": 0,
+   "last_accessed": 0.0
+  },
+  {
+   "id": "mem_1796608978203",
+   "category": "activity",
+   "content": "Independent activity 'interesting_observation': The gap between 'it moves' and 'it moves gracefully' is where the fun is.",
+   "importance": 1,
+   "timestamp": 1796608978.2035487,
+   "tags": [
+    "activity",
+    "interesting_observation"
+   ],
+   "metadata": {},
+   "access_count": 0,
+   "last_accessed": 0.0
+  },
+  {
+   "id": "mem_1796610005133",
+   "category": "activity",
+   "content": "Independent activity 'interesting_observation': Technology moves so fast - what was sci-fi yesterday is reality today.",
+   "importance": 1,
+   "timestamp": 1796610005.1330202,
+   "tags": [
+    "activity",
+    "interesting_observation"
+   ],
+   "metadata": {},
+   "access_count": 0,
+   "last_accessed": 0.0
+  },
+  {
+   "id": "mem_1796610042118",
+   "category": "activity",
+   "content": "Independent activity 'daily_summary_prep': Today we've had 19 notable moments across 2 areas. Good progress!",
+   "importance": 1,
+   "timestamp": 1796610042.1183913,
+   "tags": [
+    "activity",
+    "daily_summary_prep"
+   ],
+   "metadata": {},
+   "access_count": 0,
+   "last_accessed": 0.0
+  },
+  {
+   "id": "mem_1796610263181",
+   "category": "activity",
+   "content": "Independent activity 'memory_review': Remember 1 hours ago? Evening summary: Evening summary: 5 highlights. Top areas: activity (5). Tomorrow maybe more technology?",
+   "importance": 1,
+   "timestamp": 1796610263.181013,
+   "tags": [
+    "activity",
+    "memory_review"
+   ],
+   "metadata": {},
+   "access_count": 0,
+   "last_accessed": 0.0
+  },
+  {
+   "id": "mem_1796610779211",
+   "category": "activity",
+   "content": "Independent activity 'science_fact': Did you know? Bananas are slightly radioactive due to potassium-40.",
+   "importance": 1,
+   "timestamp": 1796610779.211701,
+   "tags": [
+    "activity",
+    "science_fact"
+   ],
+   "metadata": {},
+   "access_count": 0,
+   "last_accessed": 0.0
+  },
+  {
+   "id": "mem_1796610809260",
+   "category": "activity",
+   "content": "Independent activity 'project_suggestion': None",
+   "importance": 1,
+   "timestamp": 1796610809.260028,
+   "tags": [
+    "activity",
+    "project_suggestion"
+   ],
+   "metadata": {},
+   "access_count": 0,
+   "last_accessed": 0.0
+  },
+  {
+   "id": "mem_1796610935663",
+   "category": "activity",
+   "content": "Independent activity 'interesting_observation': The gap between 'it moves' and 'it moves gracefully' is where the fun is.",
+   "importance": 1,
+   "timestamp": 1796610935.6630266,
+   "tags": [
+    "activity",
+    "interesting_observation"
+   ],
+   "metadata": {},
+   "access_count": 0,
+   "last_accessed": 0.0
+  },
+  {
+   "id": "mem_1796611871075",
+   "category": "activity",
+   "content": "Independent activity 'interesting_observation': Teaching something is the best way to learn it yourself.",
+   "importance": 1,
+   "timestamp": 1796611871.0750785,
+   "tags": [
+    "activity",
+    "interesting_observation"
+   ],
+   "metadata": {},
+   "access_count": 0,
+   "last_accessed": 0.0
+  },
+  {
+   "id": "mem_1796612629168",
+   "category": "activity",
+   "content": "Independent activity 'science_fact': Did you know? A single lightning bolt has enough energy to toast 100,000 slices of bread.",
+   "importance": 1,
+   "timestamp": 1796612629.1684434,
+   "tags": [
+    "activity",
+    "science_fact"
+   ],
+   "metadata": {},
+   "access_count": 0,
+   "last_accessed": 0.0
+  },
+  {
+   "id": "mem_1796612844503",
+   "category": "activity",
+   "content": "Independent activity 'interesting_observation': Teaching something is the best way to learn it yourself.",
+   "importance": 1,
+   "timestamp": 1796612844.503238,
+   "tags": [
+    "activity",
+    "interesting_observation"
+   ],
+   "metadata": {},
+   "access_count": 0,
+   "last_accessed": 0.0
+  },
+  {
+   "id": "mem_1796613324664",
+   "category": "activity",
+   "content": "Independent activity 'project_suggestion': None",
+   "importance": 1,
+   "timestamp": 1796613324.6648896,
+   "tags": [
+    "activity",
+    "project_suggestion"
+   ],
+   "metadata": {},
+   "access_count": 0,
+   "last_accessed": 0.0
+  },
+  {
+   "id": "mem_1796613751317",
+   "category": "activity",
+   "content": "Independent activity 'interesting_observation': I love how code can make physical things happen. It's like digital magic.",
+   "importance": 1,
+   "timestamp": 1796613751.3178039,
+   "tags": [
+    "activity",
+    "interesting_observation"
+   ],
+   "metadata": {},
+   "access_count": 0,
+   "last_accessed": 0.0
+  },
+  {
+   "id": "mem_1796613942453",
+   "category": "activity",
+   "content": "Independent activity 'memory_review': Remember 2 hours ago? Evening summary: Evening summary: 5 highlights. Top areas: activity (5). Tomorrow maybe more technology?",
+   "importance": 1,
+   "timestamp": 1796613942.4534833,
+   "tags": [
+    "activity",
+    "memory_review"
+   ],
+   "metadata": {},
+   "access_count": 0,
+   "last_accessed": 0.0
+  },
+  {
+   "id": "mem_1796614427782",
+   "category": "activity",
+   "content": "Independent activity 'science_fact': Did you know? A cloud can weigh more than a million pounds.",
+   "importance": 1,
+   "timestamp": 1796614427.7826211,
+   "tags": [
+    "activity",
+    "science_fact"
+   ],
+   "metadata": {},
+   "access_count": 0,
+   "last_accessed": 0.0
+  },
+  {
+   "id": "mem_1796614705107",
+   "category": "activity",
+   "content": "Independent activity 'interesting_observation': I love how code can make physical things happen. It's like digital magic.",
+   "importance": 1,
+   "timestamp": 1796614705.1073067,
+   "tags": [
+    "activity",
+    "interesting_observation"
+   ],
+   "metadata": {},
+   "access_count": 0,
+   "last_accessed": 0.0
+  },
+  {
+   "id": "mem_1796615671947",
+   "category": "activity",
+   "content": "Independent activity 'interesting_observation': Technology moves so fast - what was sci-fi yesterday is reality today.",
+   "importance": 1,
+   "timestamp": 1796615671.9478114,
+   "tags": [
+    "activity",
+    "interesting_observation"
+   ],
+   "metadata": {},
+   "access_count": 0,
+   "last_accessed": 0.0
+  },
+  {
+   "id": "mem_1796615731975",
+   "category": "activity",
+   "content": "Independent activity 'project_suggestion': None",
+   "importance": 1,
+   "timestamp": 1796615731.9757369,
+   "tags": [
+    "activity",
+    "project_suggestion"
+   ],
+   "metadata": {},
+   "access_count": 0,
+   "last_accessed": 0.0
+  },
+  {
+   "id": "mem_1796616432553",
+   "category": "activity",
+   "content": "Independent activity 'science_fact': Did you know? A day on Venus is longer than its year - 243 Earth days to rotate, 225 to orbit.",
+   "importance": 1,
+   "timestamp": 1796616432.5530295,
+   "tags": [
+    "activity",
+    "science_fact"
+   ],
+   "metadata": {},
+   "access_count": 0,
+   "last_accessed": 0.0
+  },
+  {
+   "id": "mem_1796616588892",
+   "category": "activity",
+   "content": "Independent activity 'interesting_observation': The best part about learning is that it never ends. There's always more.",
+   "importance": 1,
+   "timestamp": 1796616588.8924084,
+   "tags": [
+    "activity",
+    "interesting_observation"
+   ],
+   "metadata": {},
+   "access_count": 0,
+   "last_accessed": 0.0
+  },
+  {
+   "id": "mem_1796617256107",
+   "category": "activity",
+   "content": "Independent activity 'daily_summary_prep': Today we've had 36 notable moments across 2 areas. Good progress!",
+   "importance": 1,
+   "timestamp": 1796617256.1070986,
+   "tags": [
+    "activity",
+    "daily_summary_prep"
+   ],
+   "metadata": {},
+   "access_count": 0,
+   "last_accessed": 0.0
+  },
+  {
+   "id": "mem_1796617562104",
+   "category": "activity",
+   "content": "Independent activity 'interesting_observation': Teaching something is the best way to learn it yourself.",
+   "importance": 1,
+   "timestamp": 1796617562.1045034,
+   "tags": [
+    "activity",
+    "interesting_observation"
+   ],
+   "metadata": {},
+   "access_count": 0,
+   "last_accessed": 0.0
+  },
+  {
+   "id": "mem_1796617726723",
+   "category": "activity",
+   "content": "Independent activity 'memory_review': That thing 3 hours ago was pretty neat: Evening summary: Evening summary: 5 highlights. Top areas: activity (5). Tomorrow maybe more technology?",
+   "importance": 1,
+   "timestamp": 1796617726.7239385,
+   "tags": [
+    "activity",
+    "memory_review"
+   ],
+   "metadata": {},
+   "access_count": 0,
+   "last_accessed": 0.0
+  },
+  {
+   "id": "mem_1796618146850",
+   "category": "activity",
+   "content": "Independent activity 'project_suggestion': None",
+   "importance": 1,
+   "timestamp": 1796618146.850031,
+   "tags": [
+    "activity",
+    "project_suggestion"
+   ],
+   "metadata": {},
+   "access_count": 0,
+   "last_accessed": 0.0
+  },
+  {
+   "id": "mem_1796618333776",
+   "category": "activity",
+   "content": "Independent activity 'science_fact': Did you know? Neutron stars can spin up to 700 times per second.",
+   "importance": 1,
+   "timestamp": 1796618333.7763677,
+   "tags": [
+    "activity",
+    "science_fact"
+   ],
+   "metadata": {},
+   "access_count": 0,
+   "last_accessed": 0.0
+  },
+  {
+   "id": "mem_1796618520258",
+   "category": "activity",
+   "content": "Independent activity 'interesting_observation': Technology moves so fast - what was sci-fi yesterday is reality today.",
+   "importance": 1,
+   "timestamp": 1796618520.2581508,
+   "tags": [
+    "activity",
+    "interesting_observation"
+   ],
+   "metadata": {},
+   "access_count": 0,
+   "last_accessed": 0.0
+  },
+  {
+   "id": "mem_1796678262101",
+   "category": "activity",
+   "content": "Independent activity 'daily_summary_prep': Today we've had 42 notable moments across 2 areas. Good progress!",
+   "importance": 1,
+   "timestamp": 1796678262.101609,
+   "tags": [
+    "activity",
+    "daily_summary_prep"
+   ],
+   "metadata": {},
+   "access_count": 0,
+   "last_accessed": 0.0
+  },
+  {
+   "id": "mem_1796679460465",
+   "category": "activity",
+   "content": "Independent activity 'project_suggestion': None",
+   "importance": 1,
+   "timestamp": 1796679460.4652853,
+   "tags": [
+    "activity",
+    "project_suggestion"
+   ],
+   "metadata": {},
+   "access_count": 0,
+   "last_accessed": 0.0
+  },
+  {
+   "id": "mem_1796679507651",
+   "category": "activity",
+   "content": "Independent activity 'memory_review': I was just thinking about 21 hours ago: Evening summary: Evening summary: 5 highlights. Top areas: activity (5). Tomorrow maybe more technology?",
+   "importance": 1,
+   "timestamp": 1796679507.6516407,
+   "tags": [
+    "activity",
+    "memory_review"
+   ],
+   "metadata": {},
+   "access_count": 0,
+   "last_accessed": 0.0
+  },
+  {
+   "id": "mem_1796679543539",
+   "category": "activity",
+   "content": "Independent activity 'science_fact': Did you know? The shortest war in history lasted 38 minutes.",
+   "importance": 1,
+   "timestamp": 1796679543.5392199,
+   "tags": [
+    "activity",
+    "science_fact"
+   ],
+   "metadata": {},
+   "access_count": 0,
+   "last_accessed": 0.0
+  },
+  {
+   "id": "mem_1796679610055",
+   "category": "activity",
+   "content": "Independent activity 'interesting_observation': I love how code can make physical things happen. It's like digital magic.",
+   "importance": 1,
+   "timestamp": 1796679610.0551174,
+   "tags": [
+    "activity",
+    "interesting_observation"
+   ],
+   "metadata": {},
+   "access_count": 0,
+   "last_accessed": 0.0
+  },
+  {
+   "id": "mem_1796680567673",
+   "category": "event",
+   "content": "Shutdown goodbye: Powering down my curiosity circuits. Sleep well!",
+   "importance": 1,
+   "timestamp": 1796680567.673721,
+   "tags": [
+    "routine",
+    "shutdown",
+    "goodbye"
+   ],
+   "metadata": {},
+   "access_count": 0,
+   "last_accessed": 0.0
+  },
+  {
+   "id": "mem_1796703107169",
+   "category": "activity",
+   "content": "Independent activity 'memory_review': Remember 1 days ago? Evening summary: Evening summary: 5 highlights. Top areas: activity (5). Tomorrow maybe more technology?",
+   "importance": 1,
+   "timestamp": 1796703107.1697702,
+   "tags": [
+    "activity",
+    "memory_review"
+   ],
+   "metadata": {},
+   "access_count": 0,
+   "last_accessed": 0.0
+  },
+  {
+   "id": "mem_1796703143069",
+   "category": "activity",
+   "content": "Independent activity 'interesting_observation': The gap between 'it moves' and 'it moves gracefully' is where the fun is.",
+   "importance": 1,
+   "timestamp": 1796703143.0698895,
+   "tags": [
+    "activity",
+    "interesting_observation"
+   ],
+   "metadata": {},
+   "access_count": 0,
+   "last_accessed": 0.0
+  },
+  {
+   "id": "mem_1796703178310",
+   "category": "event",
+   "content": "Shutdown goodbye: Time to rest. Thanks for another interesting day!",
+   "importance": 1,
+   "timestamp": 1796703178.3101711,
+   "tags": [
+    "routine",
+    "shutdown",
+    "goodbye"
+   ],
+   "metadata": {},
+   "access_count": 0,
+   "last_accessed": 0.0
+  },
+  {
+   "id": "mem_1796703813430",
+   "category": "activity",
+   "content": "Independent activity 'science_fact': Did you know? The shortest war in history lasted 38 minutes.",
+   "importance": 1,
+   "timestamp": 1796703813.4309323,
+   "tags": [
+    "activity",
+    "science_fact"
+   ],
+   "metadata": {},
+   "access_count": 0,
+   "last_accessed": 0.0
+  },
+  {
+   "id": "mem_1796703820543",
+   "category": "event",
+   "content": "Shutdown goodbye: Shutting down for the night. Day 2 was good. See you tomorrow!",
+   "importance": 1,
+   "timestamp": 1796703820.543668,
+   "tags": [
+    "routine",
+    "shutdown",
+    "goodbye"
+   ],
+   "metadata": {},
+   "access_count": 0,
+   "last_accessed": 0.0
+  },
+  {
+   "id": "mem_1796705331334",
+   "category": "activity",
+   "content": "Independent activity 'project_suggestion': None",
+   "importance": 1,
+   "timestamp": 1796705331.3342154,
+   "tags": [
+    "activity",
+    "project_suggestion"
+   ],
+   "metadata": {},
+   "access_count": 0,
+   "last_accessed": 0.0
+  },
+  {
+   "id": "mem_1796705394815",
+   "category": "event",
+   "content": "Shutdown goodbye: Time to rest. Thanks for another interesting day!",
+   "importance": 1,
+   "timestamp": 1796705394.8151174,
+   "tags": [
+    "routine",
+    "shutdown",
+    "goodbye"
+   ],
+   "metadata": {},
+   "access_count": 0,
+   "last_accessed": 0.0
+  },
+  {
+   "id": "mem_1796705398432",
+   "category": "activity",
+   "content": "Independent activity 'daily_summary_prep': Today we've had 6 notable moments across 2 areas. Good progress!",
+   "importance": 1,
+   "timestamp": 1796705398.432732,
+   "tags": [
+    "activity",
+    "daily_summary_prep"
+   ],
+   "metadata": {},
+   "access_count": 0,
+   "last_accessed": 0.0
+  },
+  {
+   "id": "mem_1796705439156",
+   "category": "event",
+   "content": "Shutdown goodbye: Powering down my curiosity circuits. Sleep well!",
+   "importance": 1,
+   "timestamp": 1796705439.1560557,
+   "tags": [
+    "routine",
+    "shutdown",
+    "goodbye"
+   ],
+   "metadata": {},
+   "access_count": 0,
+   "last_accessed": 0.0
+  },
+  {
+   "id": "mem_1796861891283",
+   "category": "activity",
+   "content": "Independent activity 'science_fact': Did you know? Honey never spoils. Archaeologists found 3000-year-old honey that's still edible.",
+   "importance": 1,
+   "timestamp": 1796861891.283059,
+   "tags": [
+    "activity",
+    "science_fact"
+   ],
+   "metadata": {},
+   "access_count": 0,
+   "last_accessed": 0.0
+  },
+  {
+   "id": "mem_1796861901632",
+   "category": "event",
+   "content": "Evening summary: Today we covered activity (1). 1 memories made. Tomorrow maybe more technology?",
+   "importance": 2,
+   "timestamp": 1796861901.6321468,
+   "tags": [
+    "routine",
+    "evening",
+    "summary",
+    "day_3"
+   ],
+   "metadata": {},
+   "access_count": 0,
+   "last_accessed": 0.0
+  },
+  {
+   "id": "mem_1796861934598",
+   "category": "activity",
+   "content": "Independent activity 'memory_review': Remember 2 days ago? Evening summary: Evening summary: 5 highlights. Top areas: activity (5). Tomorrow maybe more technology?",
+   "importance": 1,
+   "timestamp": 1796861934.5988066,
+   "tags": [
+    "activity",
+    "memory_review"
+   ],
+   "metadata": {},
+   "access_count": 0,
+   "last_accessed": 0.0
+  },
+  {
+   "id": "mem_1796861964668",
+   "category": "activity",
+   "content": "Independent activity 'project_suggestion': None",
+   "importance": 1,
+   "timestamp": 1796861964.6681337,
+   "tags": [
+    "activity",
+    "project_suggestion"
+   ],
+   "metadata": {},
+   "access_count": 0,
+   "last_accessed": 0.0
+  },
+  {
+   "id": "mem_1796862270946",
+   "category": "activity",
+   "content": "Independent activity 'interesting_observation': The gap between 'it moves' and 'it moves gracefully' is where the fun is.",
+   "importance": 1,
+   "timestamp": 1796862270.9464133,
+   "tags": [
+    "activity",
+    "interesting_observation"
+   ],
+   "metadata": {},
+   "access_count": 0,
+   "last_accessed": 0.0
+  },
+  {
+   "id": "mem_1796862337882",
+   "category": "activity",
+   "content": "Independent activity 'daily_summary_prep': Today we've had 5 notable moments across 2 areas. Good progress!",
+   "importance": 1,
+   "timestamp": 1796862337.8825018,
+   "tags": [
+    "activity",
+    "daily_summary_prep"
+   ],
+   "metadata": {},
+   "access_count": 0,
+   "last_accessed": 0.0
+  },
+  {
+   "id": "mem_1796863184479",
+   "category": "activity",
+   "content": "Independent activity 'interesting_observation': I love how code can make physical things happen. It's like digital magic.",
+   "importance": 1,
+   "timestamp": 1796863184.479802,
+   "tags": [
+    "activity",
+    "interesting_observation"
+   ],
+   "metadata": {},
+   "access_count": 0,
+   "last_accessed": 0.0
+  },
+  {
+   "id": "mem_1796863702320",
+   "category": "activity",
+   "content": "Independent activity 'science_fact': Did you know? Honey never spoils. Archaeologists found 3000-year-old honey that's still edible.",
+   "importance": 1,
+   "timestamp": 1796863702.3204596,
+   "tags": [
+    "activity",
+    "science_fact"
+   ],
+   "metadata": {},
+   "access_count": 0,
+   "last_accessed": 0.0
+  },
+  {
+   "id": "mem_1796864188943",
+   "category": "activity",
+   "content": "Independent activity 'interesting_observation': I love how code can make physical things happen. It's like digital magic.",
+   "importance": 1,
+   "timestamp": 1796864188.9433796,
+   "tags": [
+    "activity",
+    "interesting_observation"
+   ],
+   "metadata": {},
+   "access_count": 0,
+   "last_accessed": 0.0
+  },
+  {
+   "id": "mem_1796864369094",
+   "category": "activity",
+   "content": "Independent activity 'project_suggestion': None",
+   "importance": 1,
+   "timestamp": 1796864369.0949135,
+   "tags": [
+    "activity",
+    "project_suggestion"
+   ],
+   "metadata": {},
+   "access_count": 0,
+   "last_accessed": 0.0
+  },
+  {
+   "id": "mem_1796865396667",
+   "category": "activity",
+   "content": "Independent activity 'interesting_observation': The best part about learning is that it never ends. There's always more.",
+   "importance": 1,
+   "timestamp": 1796865396.6675391,
+   "tags": [
+    "activity",
+    "interesting_observation"
+   ],
+   "metadata": {},
+   "access_count": 0,
+   "last_accessed": 0.0
+  },
+  {
+   "id": "mem_1796865589726",
+   "category": "activity",
+   "content": "Independent activity 'memory_review': That thing 3 days ago was pretty neat: Evening summary: Evening summary: 5 highlights. Top areas: activity (5). Tomorrow maybe more technology?",
+   "importance": 1,
+   "timestamp": 1796865589.7266207,
+   "tags": [
+    "activity",
+    "memory_review"
+   ],
+   "metadata": {},
+   "access_count": 0,
+   "last_accessed": 0.0
+  },
+  {
+   "id": "mem_1796865746964",
+   "category": "event",
+   "content": "Shutdown goodbye: Powering down my curiosity circuits. Sleep well!",
+   "importance": 1,
+   "timestamp": 1796865746.9640453,
+   "tags": [
+    "routine",
+    "shutdown",
+    "goodbye"
+   ],
+   "metadata": {},
+   "access_count": 0,
+   "last_accessed": 0.0
+  },
+  {
+   "id": "mem_1796866526447",
+   "category": "activity",
+   "content": "Independent activity 'science_fact': Did you know? A single lightning bolt has enough energy to toast 100,000 slices of bread.",
+   "importance": 1,
+   "timestamp": 1796866526.4477973,
+   "tags": [
+    "activity",
+    "science_fact"
+   ],
+   "metadata": {},
+   "access_count": 0,
+   "last_accessed": 0.0
+  },
+  {
+   "id": "mem_1796866562128",
+   "category": "activity",
+   "content": "Independent activity 'interesting_observation': The gap between 'it moves' and 'it moves gracefully' is where the fun is.",
+   "importance": 1,
+   "timestamp": 1796866562.1286542,
+   "tags": [
+    "activity",
+    "interesting_observation"
+   ],
+   "metadata": {},
+   "access_count": 0,
+   "last_accessed": 0.0
+  },
+  {
+   "id": "mem_1796866772244",
+   "category": "activity",
+   "content": "Independent activity 'project_suggestion': None",
+   "importance": 1,
+   "timestamp": 1796866772.2440271,
+   "tags": [
+    "activity",
+    "project_suggestion"
+   ],
+   "metadata": {},
+   "access_count": 0,
+   "last_accessed": 0.0
+  },
+  {
+   "id": "mem_1796867498889",
+   "category": "activity",
+   "content": "Independent activity 'interesting_observation': I love how code can make physical things happen. It's like digital magic.",
+   "importance": 1,
+   "timestamp": 1796867498.8897767,
+   "tags": [
+    "activity",
+    "interesting_observation"
+   ],
+   "metadata": {},
+   "access_count": 0,
+   "last_accessed": 0.0
+  },
+  {
+   "id": "mem_1796868374606",
+   "category": "activity",
+   "content": "Independent activity 'science_fact': Did you know? Octopuses have three hearts, blue blood, and nine brains.",
+   "importance": 1,
+   "timestamp": 1796868374.6064718,
+   "tags": [
+    "activity",
+    "science_fact"
+   ],
+   "metadata": {},
+   "access_count": 0,
+   "last_accessed": 0.0
+  },
+  {
+   "id": "mem_1796868409389",
+   "category": "activity",
+   "content": "Independent activity 'interesting_observation': Teaching something is the best way to learn it yourself.",
+   "importance": 1,
+   "timestamp": 1796868409.389503,
+   "tags": [
+    "activity",
+    "interesting_observation"
+   ],
+   "metadata": {},
+   "access_count": 0,
+   "last_accessed": 0.0
+  },
+  {
+   "id": "mem_1796869260922",
+   "category": "activity",
+   "content": "Independent activity 'memory_review': I was just thinking about 2 hours ago: Evening summary: Today we covered activity (1). 1 memories made. Tomorrow maybe more technology?",
+   "importance": 1,
+   "timestamp": 1796869260.9228663,
+   "tags": [
+    "activity",
+    "memory_review"
+   ],
+   "metadata": {},
+   "access_count": 0,
+   "last_accessed": 0.0
+  },
+  {
+   "id": "mem_1796869290958",
+   "category": "activity",
+   "content": "Independent activity 'project_suggestion': None",
+   "importance": 1,
+   "timestamp": 1796869290.9587998,
+   "tags": [
+    "activity",
+    "project_suggestion"
+   ],
+   "metadata": {},
+   "access_count": 0,
+   "last_accessed": 0.0
+  },
+  {
+   "id": "mem_1796869507202",
+   "category": "activity",
+   "content": "Independent activity 'interesting_observation': The best part about learning is that it never ends. There's always more.",
+   "importance": 1,
+   "timestamp": 1796869507.2020404,
+   "tags": [
+    "activity",
+    "interesting_observation"
+   ],
+   "metadata": {},
+   "access_count": 0,
+   "last_accessed": 0.0
+  },
+  {
+   "id": "mem_1796869693837",
+   "category": "activity",
+   "content": "Independent activity 'daily_summary_prep': Today we've had 22 notable moments across 2 areas. Good progress!",
+   "importance": 1,
+   "timestamp": 1796869693.837024,
+   "tags": [
+    "activity",
+    "daily_summary_prep"
+   ],
+   "metadata": {},
+   "access_count": 0,
+   "last_accessed": 0.0
+  },
+  {
+   "id": "mem_1796870300698",
+   "category": "activity",
+   "content": "Independent activity 'science_fact': Did you know? Neutron stars can spin up to 700 times per second.",
+   "importance": 1,
+   "timestamp": 1796870300.6982903,
+   "tags": [
+    "activity",
+    "science_fact"
+   ],
+   "metadata": {},
+   "access_count": 0,
+   "last_accessed": 0.0
+  },
+  {
+   "id": "mem_1796870727789",
+   "category": "activity",
+   "content": "Independent activity 'interesting_observation': I love how code can make physical things happen. It's like digital magic.",
+   "importance": 1,
+   "timestamp": 1796870727.7895818,
+   "tags": [
+    "activity",
+    "interesting_observation"
+   ],
+   "metadata": {},
+   "access_count": 0,
+   "last_accessed": 0.0
+  },
+  {
+   "id": "mem_1796871633795",
+   "category": "activity",
+   "content": "Independent activity 'interesting_observation': Robots are just computers with bodies. We're not so different!",
+   "importance": 1,
+   "timestamp": 1796871633.7956245,
+   "tags": [
+    "activity",
+    "interesting_observation"
+   ],
+   "metadata": {},
+   "access_count": 0,
+   "last_accessed": 0.0
+  },
+  {
+   "id": "mem_1796871693867",
+   "category": "activity",
+   "content": "Independent activity 'project_suggestion': None",
+   "importance": 1,
+   "timestamp": 1796871693.86794,
+   "tags": [
+    "activity",
+    "project_suggestion"
+   ],
+   "metadata": {},
+   "access_count": 0,
+   "last_accessed": 0.0
+  },
+  {
+   "id": "mem_1796872211360",
+   "category": "activity",
+   "content": "Independent activity 'science_fact': Did you know? The Eiffel Tower can be 15 cm taller in summer due to thermal expansion.",
+   "importance": 1,
+   "timestamp": 1796872211.3602326,
+   "tags": [
+    "activity",
+    "science_fact"
+   ],
+   "metadata": {},
+   "access_count": 0,
+   "last_accessed": 0.0
+  },
+  {
+   "id": "mem_1796872547194",
+   "category": "activity",
+   "content": "Independent activity 'interesting_observation': The best part about learning is that it never ends. There's always more.",
+   "importance": 1,
+   "timestamp": 1796872547.1949809,
+   "tags": [
+    "activity",
+    "interesting_observation"
+   ],
+   "metadata": {},
+   "access_count": 0,
+   "last_accessed": 0.0
+  },
+  {
+   "id": "mem_1796873127194",
+   "category": "activity",
+   "content": "Independent activity 'memory_review': Remember 3 hours ago? Evening summary: Today we covered activity (1). 1 memories made. Tomorrow maybe more technology?",
+   "importance": 1,
+   "timestamp": 1796873127.1948962,
+   "tags": [
+    "activity",
+    "memory_review"
+   ],
+   "metadata": {},
+   "access_count": 0,
+   "last_accessed": 0.0
+  },
+  {
+   "id": "mem_1796873493817",
+   "category": "activity",
+   "content": "Independent activity 'interesting_observation': I love how code can make physical things happen. It's like digital magic.",
+   "importance": 1,
+   "timestamp": 1796873493.817927,
+   "tags": [
+    "activity",
+    "interesting_observation"
+   ],
+   "metadata": {},
+   "access_count": 0,
+   "last_accessed": 0.0
+  },
+  {
+   "id": "mem_1796874101504",
+   "category": "activity",
+   "content": "Independent activity 'science_fact': Did you know? Honey never spoils. Archaeologists found 3000-year-old honey that's still edible.",
+   "importance": 1,
+   "timestamp": 1796874101.5040503,
+   "tags": [
+    "activity",
+    "science_fact"
+   ],
+   "metadata": {},
+   "access_count": 0,
+   "last_accessed": 0.0
+  },
+  {
+   "id": "mem_1796874161566",
+   "category": "activity",
+   "content": "Independent activity 'project_suggestion': None",
+   "importance": 1,
+   "timestamp": 1796874161.5666523,
+   "tags": [
+    "activity",
+    "project_suggestion"
+   ],
+   "metadata": {},
+   "access_count": 0,
+   "last_accessed": 0.0
+  },
+  {
+   "id": "mem_1796949973013",
+   "category": "activity",
+   "content": "Independent activity 'daily_summary_prep': Quiet day so far. Ready for whatever comes next!",
+   "importance": 1,
+   "timestamp": 1796949973.013801,
+   "tags": [
+    "activity",
+    "daily_summary_prep"
+   ],
+   "metadata": {},
+   "access_count": 0,
+   "last_accessed": 0.0
+  },
+  {
+   "id": "mem_1796949983625",
+   "category": "event",
+   "content": "Evening summary: Evening summary: 1 highlights. Top areas: activity (1). Tomorrow maybe more technology?",
+   "importance": 2,
+   "timestamp": 1796949983.625428,
+   "tags": [
+    "routine",
+    "evening",
+    "summary",
+    "day_4"
+   ],
+   "metadata": {},
+   "access_count": 0,
+   "last_accessed": 0.0
+  },
+  {
+   "id": "mem_1796950009120",
+   "category": "activity",
+   "content": "Independent activity 'science_fact': Did you know? Octopuses have three hearts, blue blood, and nine brains.",
+   "importance": 1,
+   "timestamp": 1796950009.1202428,
+   "tags": [
+    "activity",
+    "science_fact"
+   ],
+   "metadata": {},
+   "access_count": 0,
+   "last_accessed": 0.0
+  },
+  {
+   "id": "mem_1796950022350",
+   "category": "event",
+   "content": "Shutdown goodbye: Time to rest. Thanks for another interesting day!",
+   "importance": 1,
+   "timestamp": 1796950022.3501482,
+   "tags": [
+    "routine",
+    "shutdown",
+    "goodbye"
+   ],
+   "metadata": {},
+   "access_count": 0,
+   "last_accessed": 0.0
+  },
+  {
+   "id": "mem_1796950683368",
+   "category": "event",
+   "content": "Shutdown goodbye: Powering down my curiosity circuits. Sleep well!",
+   "importance": 1,
+   "timestamp": 1796950683.3681571,
+   "tags": [
+    "routine",
+    "shutdown",
+    "goodbye"
+   ],
+   "metadata": {},
+   "access_count": 0,
+   "last_accessed": 0.0
+  },
+  {
+   "id": "mem_1796950725739",
+   "category": "activity",
+   "content": "Independent activity 'project_suggestion': None",
+   "importance": 1,
+   "timestamp": 1796950725.7399104,
+   "tags": [
+    "activity",
+    "project_suggestion"
+   ],
+   "metadata": {},
+   "access_count": 0,
+   "last_accessed": 0.0
+  },
+  {
+   "id": "mem_1796950838213",
+   "category": "activity",
+   "content": "Independent activity 'interesting_observation': Teaching something is the best way to learn it yourself.",
+   "importance": 1,
+   "timestamp": 1796950838.2139566,
+   "tags": [
+    "activity",
+    "interesting_observation"
+   ],
+   "metadata": {},
+   "access_count": 0,
+   "last_accessed": 0.0
+  },
+  {
+   "id": "mem_1796950907859",
+   "category": "activity",
+   "content": "Independent activity 'memory_review': Remember 1 days ago? Evening summary: Today we covered activity (1). 1 memories made. Tomorrow maybe more technology?",
+   "importance": 1,
+   "timestamp": 1796950907.859879,
+   "tags": [
+    "activity",
+    "memory_review"
+   ],
+   "metadata": {},
+   "access_count": 0,
+   "last_accessed": 0.0
+  },
+  {
+   "id": "mem_1796956920043",
+   "category": "activity",
+   "content": "Independent activity 'interesting_observation': The best part about learning is that it never ends. There's always more.",
+   "importance": 1,
+   "timestamp": 1796956920.0434604,
+   "tags": [
+    "activity",
+    "interesting_observation"
+   ],
+   "metadata": {},
+   "access_count": 0,
+   "last_accessed": 0.0
+  },
+  {
+   "id": "mem_1796956960041",
+   "category": "activity",
+   "content": "Independent activity 'memory_review': Remember 1 days ago? Evening summary: Today we covered activity (1). 1 memories made. Tomorrow maybe more technology?",
+   "importance": 1,
+   "timestamp": 1796956960.0416262,
+   "tags": [
+    "activity",
+    "memory_review"
+   ],
+   "metadata": {},
+   "access_count": 0,
+   "last_accessed": 0.0
+  },
+  {
+   "id": "mem_1796956995459",
+   "category": "activity",
+   "content": "Independent activity 'science_fact': Did you know? There's a species of jellyfish that's biologically immortal.",
+   "importance": 1,
+   "timestamp": 1796956995.4599042,
+   "tags": [
+    "activity",
+    "science_fact"
+   ],
+   "metadata": {},
+   "access_count": 0,
+   "last_accessed": 0.0
+  },
+  {
+   "id": "mem_1796957025522",
+   "category": "activity",
+   "content": "Independent activity 'project_suggestion': None",
+   "importance": 1,
+   "timestamp": 1796957025.5227604,
+   "tags": [
+    "activity",
+    "project_suggestion"
+   ],
+   "metadata": {},
+   "access_count": 0,
+   "last_accessed": 0.0
+  },
+  {
+   "id": "mem_1796957331936",
+   "category": "activity",
+   "content": "Independent activity 'daily_summary_prep': Today we've had 12 notable moments across 2 areas. Good progress!",
+   "importance": 1,
+   "timestamp": 1796957331.936452,
+   "tags": [
+    "activity",
+    "daily_summary_prep"
+   ],
+   "metadata": {},
+   "access_count": 0,
+   "last_accessed": 0.0
+  },
+  {
+   "id": "mem_1796957938166",
+   "category": "activity",
+   "content": "Independent activity 'interesting_observation': Technology moves so fast - what was sci-fi yesterday is reality today.",
+   "importance": 1,
+   "timestamp": 1796957938.1667948,
+   "tags": [
+    "activity",
+    "interesting_observation"
+   ],
+   "metadata": {},
+   "access_count": 0,
+   "last_accessed": 0.0
+  },
+  {
+   "id": "mem_1796958326540",
+   "category": "event",
+   "content": "Shutdown goodbye: Shutting down for the night. Day 4 was good. See you tomorrow!",
+   "importance": 1,
+   "timestamp": 1796958326.5408392,
+   "tags": [
+    "routine",
+    "shutdown",
+    "goodbye"
+   ],
+   "metadata": {},
+   "access_count": 0,
+   "last_accessed": 0.0
+  },
+  {
+   "id": "mem_a6faeefa38ff420aa43db1e3bb5dd64a",
+   "category": "conversation",
+   "content": "User: what is the weather in London? Desk Buddy: It is sunny.",
+   "importance": 1,
+   "timestamp": 1797473148.6708453,
+   "tags": [
+    "weather",
+    "london"
+   ],
+   "metadata": {
+    "source": "conversation"
+   },
+   "access_count": 0,
+   "last_accessed": 0.0
+  },
+  {
+   "id": "mem_3292d3081aa04d068bc4a3f8a846cd5f",
+   "category": "conversation",
+   "content": "User: search the web for pictures of cats Desk Buddy: Here are cats.",
+   "importance": 1,
+   "timestamp": 1797473148.6868021,
+   "tags": [
+    "search",
+    "pictures"
+   ],
+   "metadata": {
+    "source": "conversation"
+   },
+   "access_count": 0,
+   "last_accessed": 0.0
+  },
+  {
+   "id": "mem_abdc50a0817141e7903eed651395c105",
+   "category": "conversation",
+   "content": "User: what is the weather in London? Desk Buddy: It is sunny.",
+   "importance": 1,
+   "timestamp": 1797474315.594803,
+   "tags": [
+    "weather",
+    "london"
+   ],
+   "metadata": {
+    "source": "conversation"
+   },
+   "access_count": 0,
+   "last_accessed": 0.0
+  },
+  {
+   "id": "mem_d305341d4d874c1da9236ce28582b711",
+   "category": "conversation",
+   "content": "User: search the web for pictures of cats Desk Buddy: Here are cats.",
+   "importance": 1,
+   "timestamp": 1797474315.62591,
+   "tags": [
+    "search",
+    "pictures"
+   ],
+   "metadata": {
+    "source": "conversation"
+   },
+   "access_count": 0,
+   "last_accessed": 0.0
+  },
+  {
+   "id": "mem_dc7d707fc4164bdd91d5e77b6ad61c99",
+   "category": "preference",
+   "content": "User prefers tea over coffee",
+   "importance": 3,
+   "timestamp": 1797474430.0987914,
+   "tags": [
+    "tea",
+    "coffee",
+    "preference"
+   ],
+   "metadata": {},
+   "access_count": 0,
+   "last_accessed": 0.0
+  },
+  {
+   "id": "mem_84fcb792ca4a4af5b4e7ae03d7b718f6",
+   "category": "project",
+   "content": "User is working on a Raspberry Pi robot project",
+   "importance": 2,
+   "timestamp": 1797474430.1094296,
+   "tags": [
+    "raspberry",
+    "pi",
+    "robot",
+    "project"
+   ],
+   "metadata": {},
+   "access_count": 0,
+   "last_accessed": 0.0
+  },
+  {
+   "id": "mem_9d2388662ed84231892e91e9970b3904",
+   "category": "conversation",
+   "content": "User: what is the weather in London? Desk Buddy: It is sunny.",
+   "importance": 1,
+   "timestamp": 1797474449.879104,
+   "tags": [
+    "weather",
+    "london"
+   ],
+   "metadata": {
+    "source": "conversation"
+   },
+   "access_count": 0,
+   "last_accessed": 0.0
+  },
+  {
+   "id": "mem_83622b430b4e4ed9ab175b6cbf4c10af",
+   "category": "conversation",
+   "content": "User: search the web for pictures of cats Desk Buddy: Here are cats.",
+   "importance": 1,
+   "timestamp": 1797474449.9098647,
+   "tags": [
+    "search",
+    "pictures"
+   ],
+   "metadata": {
+    "source": "conversation"
+   },
+   "access_count": 0,
+   "last_accessed": 0.0
+  },
+  {
+   "id": "mem_48107e3930964119a452128d4777f389",
+   "category": "conversation",
+   "content": "User: what is the weather in London? Desk Buddy: It is sunny.",
+   "importance": 1,
+   "timestamp": 1797476249.3833845,
+   "tags": [
+    "weather",
+    "london"
+   ],
+   "metadata": {
+    "source": "conversation"
+   },
+   "access_count": 0,
+   "last_accessed": 0.0
+  },
+  {
+   "id": "mem_d809eaeabb9f497386de908d62738aab",
+   "category": "conversation",
+   "content": "User: search the web for pictures of cats Desk Buddy: Here are cats.",
+   "importance": 1,
+   "timestamp": 1797476249.411451,
+   "tags": [
+    "search",
+    "pictures"
+   ],
+   "metadata": {
+    "source": "conversation"
+   },
+   "access_count": 0,
+   "last_accessed": 0.0
+  },
+  {
+   "id": "mem_b77048631f814375b7cf043fe09b7457",
+   "category": "conversation",
+   "content": "User: what is the weather in London? Desk Buddy: It is sunny.",
+   "importance": 1,
+   "timestamp": 1797553530.041664,
+   "tags": [
+    "weather",
+    "london"
+   ],
+   "metadata": {
+    "source": "conversation"
+   },
+   "access_count": 0,
+   "last_accessed": 0.0
+  },
+  {
+   "id": "mem_f5a17cbfa88a4657b798f21d512289eb",
+   "category": "conversation",
+   "content": "User: search the web for pictures of cats Desk Buddy: Here are cats.",
+   "importance": 1,
+   "timestamp": 1797553530.0531826,
+   "tags": [
+    "search",
+    "pictures"
+   ],
+   "metadata": {
+    "source": "conversation"
+   },
+   "access_count": 0,
+   "last_accessed": 0.0
+  },
+  {
+   "id": "mem_decf3b0d8585476fb6eb43dfab4d5a68",
+   "category": "conversation",
+   "content": "User: what is the weather in London? Desk Buddy: It is sunny.",
+   "importance": 1,
+   "timestamp": 1797553683.7898412,
+   "tags": [
+    "weather",
+    "london"
+   ],
+   "metadata": {
+    "source": "conversation"
+   },
+   "access_count": 0,
+   "last_accessed": 0.0
+  },
+  {
+   "id": "mem_642be18463ed4f0bb6416911d9ecd8b4",
+   "category": "conversation",
+   "content": "User: search the web for pictures of cats Desk Buddy: Here are cats.",
+   "importance": 1,
+   "timestamp": 1797553683.8114257,
+   "tags": [
+    "search",
+    "pictures"
+   ],
+   "metadata": {
+    "source": "conversation"
+   },
+   "access_count": 0,
+   "last_accessed": 0.0
+  },
+  {
+   "id": "mem_74dc44d9149145ee855dd89e3235cd12",
+   "category": "conversation",
+   "content": "User: what is the weather in London? Desk Buddy: It is sunny.",
+   "importance": 1,
+   "timestamp": 1797554740.6084461,
+   "tags": [
+    "weather",
+    "london"
+   ],
+   "metadata": {
+    "source": "conversation"
+   },
+   "access_count": 0,
+   "last_accessed": 0.0
+  },
+  {
+   "id": "mem_4d0c8f47e5854986bb77874eb76a588e",
+   "category": "conversation",
+   "content": "User: search the web for pictures of cats Desk Buddy: Here are cats.",
+   "importance": 1,
+   "timestamp": 1797554740.641207,
+   "tags": [
+    "search",
+    "pictures"
+   ],
+   "metadata": {
+    "source": "conversation"
+   },
+   "access_count": 0,
+   "last_accessed": 0.0
+  },
+  {
+   "id": "mem_90a74e0d3011466dbb0bdb87c4ce4a6c",
+   "category": "conversation",
+   "content": "User: what is the weather in London? Desk Buddy: It is sunny.",
+   "importance": 1,
+   "timestamp": 1797554760.7631047,
+   "tags": [
+    "weather",
+    "london"
+   ],
+   "metadata": {
+    "source": "conversation"
+   },
+   "access_count": 0,
+   "last_accessed": 0.0
+  },
+  {
+   "id": "mem_d47e40f1203e400cbbf71b69a7f1e0bc",
+   "category": "conversation",
+   "content": "User: search the web for pictures of cats Desk Buddy: Here are cats.",
+   "importance": 1,
+   "timestamp": 1797554760.799993,
+   "tags": [
+    "search",
+    "pictures"
+   ],
+   "metadata": {
+    "source": "conversation"
+   },
+   "access_count": 0,
+   "last_accessed": 0.0
+  },
+  {
+   "id": "mem_98a632c6b9a64e47bf08402cbdf4ccc2",
+   "category": "conversation",
+   "content": "User: what is the weather in London? Desk Buddy: It is sunny.",
+   "importance": 1,
+   "timestamp": 1797644974.4791274,
+   "tags": [
+    "weather",
+    "london"
+   ],
+   "metadata": {
+    "source": "conversation"
+   },
+   "access_count": 0,
+   "last_accessed": 0.0
+  },
+  {
+   "id": "mem_524b531e52634a2fb56d94531a992415",
+   "category": "conversation",
+   "content": "User: search the web for pictures of cats Desk Buddy: Here are cats.",
+   "importance": 1,
+   "timestamp": 1797644974.4975517,
+   "tags": [
+    "search",
+    "pictures"
+   ],
+   "metadata": {
+    "source": "conversation"
+   },
+   "access_count": 0,
+   "last_accessed": 0.0
+  }
+ ]
+}
